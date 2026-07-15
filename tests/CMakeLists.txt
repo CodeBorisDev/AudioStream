@@ -7,17 +7,17 @@ add_executable(AudioStreamServerTests
     test_main.cpp
     test_audio.cpp
     test_network.cpp
-        test_main.cpp
-        test_main.cpp
+    test_core.cpp
 )
 
-# Reference parent headers and third-party testing framework
+# Reference parent headers
 target_include_directories(AudioStreamServerTests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../include
-    ${CMAKE_CURRENT_SOURCE_DIR}/../src
 )
 
-# Link testing libraries (e.g., GTest/Catch2) and our server modules
-# target_link_libraries(AudioStreamServerTests PRIVATE GTest::gtest_main)
+# Link parent modules directly for isolation testing
+target_link_libraries(AudioStreamServerTests PRIVATE
+    app
+)
 
 add_test(NAME AllTests COMMAND AudioStreamServerTests)

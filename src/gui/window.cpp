@@ -1,0 +1,906 @@
+#include "gui/window.h"
+#include "gui/ui_renderer.h"
+#include "gui/button_action.h"
+#include "logger/logger.h"
+#include "config/config_manager.h"
+#include "core/core_engine.h"
+#include "core/state_manager.h"
+#include "core/diagnostics_manager.h"
+#include "utils/helpers.h"
+#include "core/version.h"
+#include "core/constants.h"
+#include <windowsx.h>
+#include <dwmapi.h>
+#include <uxtheme.h>
+#include <sstream>
+
+#ifndef WS_EX_NOREDIRECTIONBITMAP
+#define WS_EX_NOREDIRECTIONBITMAP 0x00100000L
+#endif
+
+namespace audiostream::gui {
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Helper: D2D1_RECT_F (float) → RECT (LONG) hit-test
+// NEVER reinterpret_cast between these two structs — the float bit-patterns
+// are read as integers by PtInRect, producing completely wrong results.
+// ─────────────────────────────────────────────────────────────────────────────
+static inline bool HitTest(const D2D1_RECT_F& r, POINT pt) noexcept {
+    return pt.x >= static_cast<LONG>(r.left)  &&
+           pt.x <  static_cast<LONG>(r.right) &&
+           pt.y >= static_cast<LONG>(r.top)   &&
+           pt.y <  static_cast<LONG>(r.bottom);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Construction / destruction
+// ─────────────────────────────────────────────────────────────────────────────
+MainWindow::MainWindow(std::shared_ptr<logger::Logger>        logger,
+                       std::shared_ptr<config::ConfigManager> config,
+                       std::shared_ptr<core::CoreEngine>      coreEngine)
+    : logger_(std::move(logger)),
+      config_(std::move(config)),
+      core_engine_(std::move(coreEngine)) {
+    log_brush_     = CreateSolidBrush(log_bg_ref_);
+    rect_titlebar_ = D2D1::RectF(0.f, 0.f, 760.f, 44.f);
+}
+
+MainWindow::~MainWindow() {
+    CleanupDirectX();
+    if (log_brush_) DeleteObject(log_brush_);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Window creation
+// ─────────────────────────────────────────────────────────────────────────────
+bool MainWindow::Create(std::wstring_view title, int width, int height) {
+    WNDCLASSEXW wc{};
+    wc.cbSize        = sizeof(WNDCLASSEXW);
+    wc.style         = CS_HREDRAW | CS_VREDRAW;
+    wc.lpfnWndProc   = WndProcStatic;
+    wc.hInstance     = GetModuleHandle(nullptr);
+    wc.hCursor       = LoadCursor(nullptr, IDC_ARROW);
+    wc.hbrBackground = nullptr;
+    wc.lpszClassName = L"AudioStreamServerWindowClass";
+
+    if (!RegisterClassExW(&wc)) {
+        if (logger_) logger_->Error("Failed to register window class.");
+        return false;
+    }
+
+    int x = (GetSystemMetrics(SM_CXSCREEN) - width)  / 2;
+    int y = (GetSystemMetrics(SM_CYSCREEN) - height) / 2;
+
+    // WS_MAXIMIZEBOX intentionally omitted → disables double-click maximize.
+    // WS_EX_APPWINDOW forces Windows to register this as a foreground App
+    // in Task Manager (Processes tab) and pin it to the taskbar.
+    hwnd_ = CreateWindowExW(
+        WS_EX_APPWINDOW,
+        wc.lpszClassName, title.data(),
+        WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_SYSMENU | WS_CLIPCHILDREN,
+        x, y, width, height,
+        nullptr, nullptr, wc.hInstance, this
+    );
+
+    if (!hwnd_) {
+        if (logger_) logger_->Error("Failed to create window.");
+        return false;
+    }
+
+    MARGINS margins = {1, 1, 1, 1};
+    DwmExtendFrameIntoClientArea(hwnd_, &margins);
+
+    if (!InitDirectX()) {
+        if (logger_) logger_->Error("DirectX Render target initialization failed.");
+        return false;
+    }
+
+    SetupLayout();
+    RegisterActions();   // wire ButtonActionRegistry handlers
+    return true;
+}
+
+void MainWindow::Show(int nCmdShow) {
+    ShowWindow(hwnd_, nCmdShow);
+    UpdateWindow(hwnd_);
+    Render();
+}
+
+bool MainWindow::ProcessMessages() {
+    MSG msg;
+    while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+        if (msg.message == WM_QUIT) return false;
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    return true;
+}
+
+void MainWindow::AppendLog(std::string_view message) {
+    if (!hwnd_log_box_) return;
+    std::wstring wmsg = utils::ToWideString(message) + L"\r\n";
+    int len = GetWindowTextLengthW(hwnd_log_box_);
+    SendMessageW(hwnd_log_box_, EM_SETSEL, len, len);
+    SendMessageW(hwnd_log_box_, EM_REPLACESEL, FALSE, reinterpret_cast<LPARAM>(wmsg.c_str()));
+    SendMessageW(hwnd_log_box_, WM_VSCROLL, SB_BOTTOM, 0);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// DirectX initialisation
+// ─────────────────────────────────────────────────────────────────────────────
+bool MainWindow::InitDirectX() {
+    UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+    D3D_FEATURE_LEVEL fl;
+    HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
+                                   flags, nullptr, 0, D3D11_SDK_VERSION,
+                                   &d3d_device_, &fl, &d3d_context_);
+    if (FAILED(hr)) {
+        if (logger_) logger_->Error("D3D11CreateDevice failed. HRESULT: " + std::to_string(hr));
+        return false;
+    }
+
+    Microsoft::WRL::ComPtr<IDXGIDevice>   dxgiDevice;
+    Microsoft::WRL::ComPtr<IDXGIAdapter>  dxgiAdapter;
+    Microsoft::WRL::ComPtr<IDXGIFactory2> dxgiFactory;
+
+    if (FAILED(d3d_device_.As(&dxgiDevice)))                          return false;
+    if (FAILED(dxgiDevice->GetAdapter(&dxgiAdapter)))                 return false;
+    if (FAILED(dxgiAdapter->GetParent(IID_PPV_ARGS(&dxgiFactory))))   return false;
+
+    DXGI_SWAP_CHAIN_DESC1 sd{};
+    sd.Format      = DXGI_FORMAT_B8G8R8A8_UNORM;
+    sd.SampleDesc  = {1, 0};
+    sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    sd.BufferCount = 2;
+    sd.Scaling     = DXGI_SCALING_STRETCH;
+    sd.SwapEffect  = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+    sd.AlphaMode   = DXGI_ALPHA_MODE_IGNORE;
+
+    hr = dxgiFactory->CreateSwapChainForHwnd(d3d_device_.Get(), hwnd_, &sd,
+                                             nullptr, nullptr, &swap_chain_);
+    if (FAILED(hr)) {
+        if (logger_) logger_->Error("CreateSwapChainForHwnd failed. HRESULT: " + std::to_string(hr));
+        return false;
+    }
+    dxgiFactory->MakeWindowAssociation(hwnd_, DXGI_MWA_NO_ALT_ENTER);
+
+    D2D1_FACTORY_OPTIONS opts{};
+    if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED,
+                                  __uuidof(ID2D1Factory1), &opts, &d2d_factory_))) return false;
+    if (FAILED(d2d_factory_->CreateDevice(dxgiDevice.Get(), &d2d_device_)))        return false;
+    if (FAILED(d2d_device_->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
+                                                 &d2d_context_)))                  return false;
+
+    hr = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED,
+                             __uuidof(IDWriteFactory), &dwrite_factory_);
+    if (FAILED(hr)) return false;
+
+    dwrite_factory_->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_BOLD,      DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 16.f, L"en-us", &tf_title_);
+    dwrite_factory_->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 13.f, L"en-us", &tf_header_);
+    dwrite_factory_->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL,    DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.f, L"en-us", &tf_body_);
+    dwrite_factory_->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL,    DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 11.f, L"en-us", &tf_label_);
+    dwrite_factory_->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_MEDIUM,    DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.f, L"en-us", &tf_btn_);
+
+    if (logger_) logger_->Info("Direct2D + DirectWrite initialized successfully.");
+    return true;
+}
+
+void MainWindow::CleanupDirectX() {
+    ui_.reset();
+    DiscardDeviceResources();
+    tf_btn_.Reset(); tf_label_.Reset(); tf_body_.Reset();
+    tf_header_.Reset(); tf_title_.Reset();
+    dwrite_factory_.Reset();
+    d2d_context_.Reset();
+    d2d_device_.Reset();
+    d2d_factory_.Reset();
+    swap_chain_.Reset();
+    d3d_context_.Reset();
+    d3d_device_.Reset();
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Device-dependent resources
+// ─────────────────────────────────────────────────────────────────────────────
+bool MainWindow::CreateDeviceResources() {
+    if (!d2d_context_) return false;
+    if (scratch_brush_) return true;
+
+    Microsoft::WRL::ComPtr<IDXGISurface> backBuffer;
+    if (FAILED(swap_chain_->GetBuffer(0, IID_PPV_ARGS(&backBuffer)))) return false;
+
+    D2D1_BITMAP_PROPERTIES1 bprop = D2D1::BitmapProperties1(
+        D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE));
+
+    Microsoft::WRL::ComPtr<ID2D1Bitmap1> targetBitmap;
+    if (FAILED(d2d_context_->CreateBitmapFromDxgiSurface(backBuffer.Get(),
+                                                          &bprop, &targetBitmap))) return false;
+
+    d2d_context_->SetTarget(targetBitmap.Get());
+    d2d_context_->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::White), &scratch_brush_);
+
+    if (!ui_) {
+        ui_ = std::make_unique<UIRenderer>(d2d_context_.Get(), dwrite_factory_.Get());
+    }
+    return true;
+}
+
+void MainWindow::DiscardDeviceResources() {
+    ui_.reset();
+    scratch_brush_.Reset();
+    if (d2d_context_) d2d_context_->SetTarget(nullptr);
+}
+
+void MainWindow::ResizeSwapChain(int width, int height) {
+    if (!swap_chain_) return;
+    DiscardDeviceResources();
+    swap_chain_->ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, 0);
+    SetupLayout();
+    Render();
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Layout
+// ─────────────────────────────────────────────────────────────────────────────
+void MainWindow::SetupLayout() {
+    RECT cr;
+    GetClientRect(hwnd_, &cr);
+    float W = static_cast<float>(cr.right  - cr.left);
+    float H = static_cast<float>(cr.bottom - cr.top);
+
+    constexpr float TB_H = 44.f;
+    rect_titlebar_ = D2D1::RectF(0.f, 0.f, W, TB_H);
+
+    // Titlebar system buttons
+    btn_close_.rect    = D2D1::RectF(W - 46.f, 0.f, W,        TB_H);
+    btn_close_.label   = L"✕";
+    btn_close_.danger  = true;
+    btn_close_.enabled = true;
+
+    btn_minimize_.rect  = D2D1::RectF(W - 92.f, 0.f, W - 46.f, TB_H);
+    btn_minimize_.label = L"–";
+    btn_minimize_.enabled = true;
+
+    // Action buttons row
+    constexpr float PAD = 20.f;
+    constexpr float CARD_H = 230.f;
+    float cardTop = TB_H + PAD;
+    float cardBot = cardTop + CARD_H;
+    float halfW   = (W - PAD * 2.f - 12.f) / 2.f;
+
+    // Distribute 3 buttons inside the left card with 16.f margin on left/right and 8.f gaps
+    constexpr float CARD_MARGIN = 16.f;
+    constexpr float BTN_GAP     = 8.f;
+    constexpr float BH          = 32.f;
+    float cardLeft              = PAD;
+    float cardWidth             = halfW;
+
+    float totalGaps = BTN_GAP * 2.f;
+    float totalMargins = CARD_MARGIN * 2.f;
+    float BW = (cardWidth - totalMargins - totalGaps) / 3.f;
+
+    // Place buttons 16.f from the bottom of the card
+    float BY = cardBot - CARD_MARGIN - BH;
+
+    // Sync button enabled/accent states dynamically with actual running state of the core engine
+    bool running = false;
+    if (core_engine_) {
+        running = core_engine_->GetStateManager().IsRunning();
+    } else {
+        running = is_running_;
+    }
+
+    float btnStartLeft = cardLeft + CARD_MARGIN;
+    btn_start_.rect    = D2D1::RectF(btnStartLeft, BY, btnStartLeft + BW, BY + BH);
+    btn_start_.label   = L"\u25B6  Start";
+    btn_start_.enabled = !running;
+    btn_start_.accent  = !running;
+
+    float btnStopLeft  = btnStartLeft + BW + BTN_GAP;
+    btn_stop_.rect     = D2D1::RectF(btnStopLeft, BY, btnStopLeft + BW, BY + BH);
+    btn_stop_.label    = L"\u25A0  Stop";
+    btn_stop_.enabled  = running;
+
+    float btnSettingsLeft = btnStopLeft + BW + BTN_GAP;
+    btn_settings_.rect    = D2D1::RectF(btnSettingsLeft, BY, btnSettingsLeft + BW, BY + BH);
+    btn_settings_.label   = L"\u2699  Settings";
+    btn_settings_.enabled = true;
+
+    // Log Card and textbox bounds
+    constexpr float LOG_TOP = 330.f;
+    if (hwnd_log_box_) {
+        // Position edit control inset by 12px within card boundaries (W - PAD = 740, H - PAD - 28 = 492)
+        float cardBot = H - PAD - 28.f;
+        SetWindowPos(hwnd_log_box_, nullptr,
+                     static_cast<int>(PAD + 12.f),
+                     static_cast<int>(LOG_TOP + 12.f),
+                     static_cast<int>(W - (PAD + 12.f) * 2.f),
+                     static_cast<int>(cardBot - LOG_TOP - 24.f),
+                     SWP_NOZORDER);
+    }
+}
+
+void MainWindow::SyncButtonStates() {
+    bool running = false;
+    if (core_engine_) {
+        running = core_engine_->GetStateManager().IsRunning();
+    } else {
+        running = is_running_;
+    }
+    btn_start_.enabled = !running;
+    btn_start_.accent  = !running;
+    btn_stop_.enabled  = running;
+}
+
+void MainWindow::CreateLogTextBox() {
+    HINSTANCE hInst = GetModuleHandle(nullptr);
+    HFONT hFont = CreateFontW(13, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                              DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                              CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Consolas");
+
+    // Create read-only Log box inset inside the card (LOG_TOP=330.f, cardBot=492.f)
+    hwnd_log_box_ = CreateWindowExW(
+        0, L"EDIT", L"",
+        WS_VISIBLE | WS_CHILD | WS_VSCROLL |
+        ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY,
+        32, 342, 696, 138, hwnd_, nullptr, hInst, nullptr);
+    if (hFont)
+        SendMessageW(hwnd_log_box_, WM_SETFONT, reinterpret_cast<WPARAM>(hFont), TRUE);
+
+    // Apply the modern dark mode Explorer theme to replace standard white scrollbars
+    SetWindowTheme(hwnd_log_box_, L"DarkMode_Explorer", nullptr);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Render
+// ─────────────────────────────────────────────────────────────────────────────
+void MainWindow::Render() {
+    SyncButtonStates();
+    if (!CreateDeviceResources() || !ui_) return;
+
+    RECT cr;
+    GetClientRect(hwnd_, &cr);
+    float W = static_cast<float>(cr.right  - cr.left);
+    float H = static_cast<float>(cr.bottom - cr.top);
+
+    d2d_context_->BeginDraw();
+    d2d_context_->Clear(Theme::BG);
+
+    DrawTitlebar(W);
+
+    constexpr float PAD    = 20.f;
+    constexpr float TB_H   = 44.f;
+    constexpr float GAP    = 12.f;
+    constexpr float CARD_H = 230.f;
+    float cardTop = TB_H + PAD;
+    float cardBot = cardTop + CARD_H;
+    float halfW   = (W - PAD * 2.f - GAP) / 2.f;
+
+    D2D1_RECT_F leftCard  = D2D1::RectF(PAD,                cardTop, PAD + halfW,  cardBot);
+    D2D1_RECT_F rightCard = D2D1::RectF(PAD + halfW + GAP,  cardTop, W   - PAD,   cardBot);
+
+    DrawStatusCard(leftCard);
+    DrawInfoCard(rightCard);
+
+    DrawButton(btn_start_);
+    DrawButton(btn_stop_);
+    DrawButton(btn_settings_);
+
+    DrawLogSection(W, H);
+    DrawFooter(W, H);
+
+    HRESULT hr = d2d_context_->EndDraw();
+    if (hr == static_cast<HRESULT>(D2DERR_RECREATE_TARGET))
+        DiscardDeviceResources();
+
+    swap_chain_->Present(1, 0);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Render sub-sections
+// ─────────────────────────────────────────────────────────────────────────────
+void MainWindow::DrawTitlebar(float W) {
+    constexpr float H = 44.f;
+    ui_->FillRoundedRect(D2D1::RectF(0.f, 0.f, W, H), 0.f, Theme::TITLEBAR);
+    ui_->DrawHSeparator(0.f, W, H - 0.5f, Theme::BORDER);
+
+    // Accent left-edge strip
+    ui_->FillRoundedRect(D2D1::RectF(0.f, 10.f, 3.f, 34.f), 1.5f, Theme::ACCENT);
+
+    // App name — sourced from version.h
+    std::wstring appName = utils::ToWideString(std::string(audiostream::version::APP_NAME));
+    ui_->DrawLabel(appName,
+                   D2D1::RectF(18.f, 0.f, W - 110.f, H),
+                   tf_title_.Get(), Theme::TEXT,
+                   DWRITE_TEXT_ALIGNMENT_LEADING,
+                   DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+
+    ui_->DrawLabel(std::wstring(L"v") + utils::ToWideString(audiostream::version::String()),
+                   D2D1::RectF(175.f, 0.f, 260.f, H),
+                   tf_label_.Get(), Theme::TEXT_MUTED,
+                   DWRITE_TEXT_ALIGNMENT_LEADING,
+                   DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+
+    DrawButton(btn_close_);
+    DrawButton(btn_minimize_);
+}
+
+void MainWindow::DrawStatusCard(const D2D1_RECT_F& r) {
+    ui_->DrawCardAccentTop(r, 8.f, Theme::ACCENT);
+
+    float x = r.left + 16.f;
+    float y = r.top;
+
+    ui_->DrawLabel(L"System Status",
+                   D2D1::RectF(x, y + 14.f, r.right - 10.f, y + 34.f),
+                   tf_header_.Get(), Theme::TEXT);
+    ui_->DrawHSeparator(x, r.right - 16.f, y + 38.f);
+
+    std::wstring stateStr = L"Idle";
+    std::wstring streamStr = L"Inactive";
+    std::wstring clientsStr = L"0 connected";
+    std::wstring uptimeStr = L"00:00:00";
+    std::wstring memoryStr = L"0.00 MB";
+    bool running = false;
+
+    if (core_engine_) {
+        const auto& dm = core_engine_->GetDiagnosticsManager();
+        auto info = dm.GetDiagnostics();
+        
+        stateStr = utils::ToWideString(info.app_state);
+        running = (info.app_state == "Running");
+        streamStr = running ? L"Active" : L"Inactive";
+        clientsStr = std::to_wstring(info.connected_clients) + L" connected";
+
+        // Format uptime: HH:MM:SS
+        int totalSecs = static_cast<int>(info.uptime_seconds);
+        int hours = totalSecs / 3600;
+        int mins = (totalSecs % 3600) / 60;
+        int secs = totalSecs % 60;
+        wchar_t timeBuf[32];
+        swprintf_s(timeBuf, L"%02d:%02d:%02d", hours, mins, secs);
+        uptimeStr = timeBuf;
+
+        // Format memory: MB with 2 decimal places
+        double memMB = static_cast<double>(info.memory_usage_bytes) / (1024.0 * 1024.0);
+        wchar_t memBuf[32];
+        swprintf_s(memBuf, L"%.2f MB", memMB);
+        memoryStr = memBuf;
+    } else {
+        running = is_running_;
+        streamStr = running ? L"Active" : L"Inactive";
+    }
+
+    ui_->DrawStatusBadge(D2D1::RectF(x, y + 46.f, x + 110.f, y + 68.f),
+                         stateStr,
+                         running);
+
+    struct Row { std::wstring label; std::wstring value; };
+    Row rows[] = {
+        {L"Stream",  streamStr},
+        {L"Clients", clientsStr},
+        {L"Uptime",  uptimeStr},
+        {L"Memory",  memoryStr},
+    };
+    float rowY = y + 76.f;
+    for (auto& row : rows) {
+        ui_->DrawLabel(row.label,
+                       D2D1::RectF(x, rowY, x + 70.f, rowY + 20.f),
+                       tf_label_.Get(), Theme::TEXT_MUTED);
+        ui_->DrawLabel(row.value,
+                       D2D1::RectF(x + 74.f, rowY, r.right - 10.f, rowY + 20.f),
+                       tf_label_.Get(), Theme::TEXT);
+        rowY += 24.f;
+    }
+}
+
+void MainWindow::DrawInfoCard(const D2D1_RECT_F& r) {
+    ui_->DrawCard(r, 8.f);
+
+    float x = r.left + 16.f;
+    float y = r.top;
+
+    ui_->DrawLabel(L"Server Configuration",
+                   D2D1::RectF(x, y + 14.f, r.right - 10.f, y + 34.f),
+                   tf_header_.Get(), Theme::TEXT);
+    ui_->DrawHSeparator(x, r.right - 16.f, y + 38.f);
+
+    std::string sName = config_ ? config_->GetConfig().server_name
+                                : std::string(core::DEFAULT_SERVER_NAME);
+
+    struct Row { std::wstring label; std::wstring value; };
+    Row rows[] = {
+        {L"Server Name",  utils::ToWideString(sName)},
+        {L"Version",      utils::ToWideString(audiostream::version::String())},
+        {L"Build Number", std::to_wstring(audiostream::version::BUILD_NUMBER)},
+        {L"Protocol",     utils::ToWideString(std::string(audiostream::version::PROTOCOL_NAME))
+                          + L" v" + std::to_wstring(audiostream::version::PROTOCOL_VERSION)},
+        {L"Encryption",   utils::ToWideString(std::string(audiostream::version::ENCRYPTION_ALGO))},
+        {L"Codec",        utils::ToWideString(std::string(audiostream::version::CODEC_NAME))
+                          + L" " + std::to_wstring(audiostream::version::CODEC_SAMPLE_RATE / 1000) + L"kHz"},
+    };
+
+    float rowY = y + 46.f;
+    for (auto& row : rows) {
+        ui_->DrawLabel(row.label,
+                       D2D1::RectF(x, rowY, x + 110.f, rowY + 20.f),
+                       tf_label_.Get(), Theme::TEXT_MUTED);
+        ui_->DrawLabel(row.value,
+                       D2D1::RectF(x + 114.f, rowY, r.right - 10.f, rowY + 20.f),
+                       tf_label_.Get(), Theme::TEXT);
+        rowY += 26.f;
+    }
+}
+
+void MainWindow::DrawButton(const CustomButton& btn) {
+    D2D1_COLOR_F fill;
+    if (!btn.enabled) {
+        fill = Theme::ELEVATED;
+    } else if (btn.accent) {
+        fill = (btn.state == ButtonState::Hover)   ? D2D1_COLOR_F{0.0f, 0.55f, 0.95f, 1.f}
+             : (btn.state == ButtonState::Pressed)  ? D2D1_COLOR_F{0.0f, 0.35f, 0.70f, 1.f}
+             :                                        Theme::ACCENT;
+    } else if (btn.danger && btn.state != ButtonState::Normal) {
+        fill = (btn.state == ButtonState::Pressed) ? Theme::DANGER : Theme::CLOSE_HOVER;
+    } else {
+        fill = (btn.state == ButtonState::Hover)   ? Theme::BTN_HOVER
+             : (btn.state == ButtonState::Pressed)  ? Theme::BTN_PRESS
+             :                                        Theme::BTN_NORMAL;
+    }
+
+    bool isTitlebarBtn = (btn.rect.top == 0.f);
+    float radius = isTitlebarBtn ? 0.f : 6.f;
+
+    // Skip drawing background rectangle for normal titlebar buttons (keeps them transparent)
+    if (!isTitlebarBtn || btn.state != ButtonState::Normal) {
+        ui_->FillRoundedRect(btn.rect, radius, fill);
+    }
+    if (!isTitlebarBtn) {
+        D2D1_COLOR_F border = (btn.accent && btn.enabled) ? Theme::ACCENT : Theme::BORDER;
+        ui_->StrokeRoundedRect(btn.rect, radius, border, 1.f);
+    }
+
+    D2D1_COLOR_F textColor = btn.enabled ? Theme::TEXT : Theme::TEXT_MUTED;
+    ui_->DrawLabel(btn.label, btn.rect, tf_btn_.Get(), textColor,
+                   DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+}
+
+void MainWindow::DrawLogSection(float W, float H) {
+    constexpr float LABEL_Y = 308.f;
+    // Accent mark left of label
+    ui_->FillRoundedRect(D2D1::RectF(20.f, LABEL_Y + 3.f, 22.5f, LABEL_Y + 17.f),
+                         1.f, Theme::ACCENT);
+    ui_->DrawLabel(L"Diagnostics Console",
+                   D2D1::RectF(28.f, LABEL_Y, W - 20.f, LABEL_Y + 20.f),
+                   tf_header_.Get(), Theme::TEXT_MUTED);
+
+    // Draw the log container card
+    constexpr float PAD = 20.f;
+    constexpr float LOG_TOP = 330.f;
+    float cardBot = H - PAD - 28.f;
+
+    D2D1_RECT_F cardRect = D2D1::RectF(PAD, LOG_TOP, W - PAD, cardBot);
+    ui_->DrawCard(cardRect, 8.f);
+    // Fill the inner area with #141414 matching the log window background
+    ui_->FillRoundedRect(D2D1::RectF(cardRect.left + 1.f, cardRect.top + 1.f, cardRect.right - 1.f, cardRect.bottom - 1.f),
+                         7.f, Theme::TITLEBAR);
+}
+
+void MainWindow::DrawFooter(float W, float H) {
+    constexpr float FH    = 28.f;
+    float           footerY = H - FH;
+    ui_->FillRoundedRect(D2D1::RectF(0.f, footerY, W, H), 0.f, Theme::TITLEBAR);
+    ui_->DrawHSeparator(0.f, W, footerY, Theme::BORDER);
+
+    // Footer left label — sourced from version.h
+    std::wstring footerLabel = utils::ToWideString(
+        std::string(audiostream::version::APP_NAME) + "  \u00B7  " + audiostream::version::String()
+    );
+    ui_->DrawLabel(footerLabel,
+                   D2D1::RectF(16.f, footerY, W / 2.f, H),
+                   tf_label_.Get(), Theme::TEXT_MUTED,
+                   DWRITE_TEXT_ALIGNMENT_LEADING,
+                   DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+
+    D2D1_COLOR_F sc = is_running_ ? Theme::SUCCESS : Theme::TEXT_MUTED;
+    ui_->DrawLabel(is_running_ ? L"\u25CF Streaming" : L"\u25CB Idle",
+                   D2D1::RectF(W / 2.f, footerY, W - 16.f, H),
+                   tf_label_.Get(), sc,
+                   DWRITE_TEXT_ALIGNMENT_TRAILING,
+                   DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Win32 message routing
+// ─────────────────────────────────────────────────────────────────────────────
+LRESULT CALLBACK MainWindow::WndProcStatic(HWND hwnd, UINT uMsg,
+                                            WPARAM wParam, LPARAM lParam) {
+    MainWindow* pThis = nullptr;
+    if (uMsg == WM_NCCREATE) {
+        auto* cs = reinterpret_cast<CREATESTRUCT*>(lParam);
+        pThis = reinterpret_cast<MainWindow*>(cs->lpCreateParams);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(pThis));
+        pThis->hwnd_ = hwnd;
+    } else {
+        pThis = reinterpret_cast<MainWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    }
+    if (pThis) return pThis->WndProc(hwnd, uMsg, wParam, lParam);
+    return DefWindowProcW(hwnd, uMsg, wParam, lParam);
+}
+
+LRESULT MainWindow::WndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
+    switch (uMsg) {
+
+        // Strip native NC area so the client area IS the entire window
+        case WM_NCCALCSIZE:
+            return 0;
+
+        // Block double-click maximize / fullscreen
+        case WM_NCLBUTTONDBLCLK:
+            return 0;
+
+        // Custom hit-testing
+        case WM_NCHITTEST: {
+            POINT pt = {GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+            ScreenToClient(hwnd, &pt);
+
+            // ── Titlebar system buttons must be HTCLIENT so WM_LBUTTONUP fires ──
+            if (HitTest(btn_close_.rect,    pt)) return HTCLIENT;
+            if (HitTest(btn_minimize_.rect, pt)) return HTCLIENT;
+
+            // ── Drag zone ─────────────────────────────────────────────────────
+            if (HitTest(rect_titlebar_, pt)) return HTCAPTION;
+
+            // ── Resize borders ────────────────────────────────────────────────
+            RECT wr; GetClientRect(hwnd, &wr);
+            constexpr int B = 5;
+            if (pt.y < B) {
+                if (pt.x < B)            return HTTOPLEFT;
+                if (pt.x > wr.right - B) return HTTOPRIGHT;
+                return HTTOP;
+            }
+            if (pt.y > wr.bottom - B) {
+                if (pt.x < B)            return HTBOTTOMLEFT;
+                if (pt.x > wr.right - B) return HTBOTTOMRIGHT;
+                return HTBOTTOM;
+            }
+            if (pt.x < B)            return HTLEFT;
+            if (pt.x > wr.right - B) return HTRIGHT;
+
+            return HTCLIENT;
+        }
+
+        case WM_CREATE:
+            CreateLogTextBox();
+            SetTimer(hwnd, 1, 500, nullptr); // Ticks every 500ms for live diagnostics (uptime, memory, etc.)
+            return 0;
+
+        case WM_TIMER:
+            if (wParam == 1) {
+                InvalidateRect(hwnd, nullptr, FALSE); // Force window repaint without erasing background to avoid flickering
+            }
+            return 0;
+
+        case WM_SIZE:
+            ResizeSwapChain(LOWORD(lParam), HIWORD(lParam));
+            return 0;
+
+        case WM_PAINT: {
+            PAINTSTRUCT ps;
+            BeginPaint(hwnd, &ps);
+            Render();
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
+
+        case WM_MOUSEMOVE:
+            OnMouseMove(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
+            return 0;
+
+        case WM_LBUTTONDOWN:
+            OnLButtonDown(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
+            return 0;
+
+        case WM_LBUTTONUP:
+            OnLButtonUp(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
+            return 0;
+
+        case WM_MOUSELEAVE:
+            OnMouseLeave();
+            return 0;
+
+        // Keep log edit-box colour matching the dark theme
+        case WM_CTLCOLOREDIT:
+        case WM_CTLCOLORSTATIC: {
+            if (reinterpret_cast<HWND>(lParam) == hwnd_log_box_) {
+                HDC hdc = reinterpret_cast<HDC>(wParam);
+                SetTextColor(hdc, RGB(140, 220, 140));
+                SetBkColor(hdc,   log_bg_ref_);
+                return reinterpret_cast<INT_PTR>(log_brush_);
+            }
+            break;
+        }
+
+        case WM_DESTROY:
+            KillTimer(hwnd, 1);
+            PostQuitMessage(0);
+            return 0;
+    }
+    return DefWindowProcW(hwnd, uMsg, wParam, lParam);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Mouse tracking
+// ─────────────────────────────────────────────────────────────────────────────
+void MainWindow::OnMouseMove(int x, int y) {
+    SyncButtonStates();
+    if (!is_mouse_tracking_) {
+        TRACKMOUSEEVENT tme{sizeof(TRACKMOUSEEVENT), TME_LEAVE, hwnd_, 0};
+        TrackMouseEvent(&tme);
+        is_mouse_tracking_ = true;
+    }
+
+    POINT pt = {x, y};
+    bool dirty = false;
+
+    auto hover = [&](CustomButton& btn) {
+        ButtonState prev = btn.state;
+        if (btn.enabled && HitTest(btn.rect, pt)) {
+            if (btn.state != ButtonState::Pressed) btn.state = ButtonState::Hover;
+        } else if (btn.state != ButtonState::Pressed) {
+            btn.state = ButtonState::Normal;
+        }
+        if (prev != btn.state) dirty = true;
+    };
+
+    hover(btn_start_); hover(btn_stop_); hover(btn_settings_);
+    hover(btn_close_); hover(btn_minimize_);
+    if (dirty) Render();
+}
+
+void MainWindow::OnLButtonDown(int x, int y) {
+    SyncButtonStates();
+    POINT pt = {x, y};
+    bool dirty = false;
+
+    auto press = [&](CustomButton& btn) {
+        if (btn.enabled && HitTest(btn.rect, pt)) {
+            btn.state = ButtonState::Pressed;
+            dirty     = true;
+        }
+    };
+
+    press(btn_start_); press(btn_stop_); press(btn_settings_);
+    press(btn_close_); press(btn_minimize_);
+    if (dirty) Render();
+}
+
+void MainWindow::OnLButtonUp(int x, int y) {
+    SyncButtonStates();
+    POINT pt = {x, y};
+    bool startClicked    = false;
+    bool stopClicked     = false;
+    bool settingsClicked = false;
+    bool closeClicked    = false;
+    bool minimizeClicked = false;
+    bool dirty           = false;
+
+    auto release = [&](CustomButton& btn, bool& clicked) {
+        ButtonState prev = btn.state;
+        if (btn.enabled &&
+            HitTest(btn.rect, pt) &&
+            btn.state == ButtonState::Pressed) {
+            clicked   = true;
+            btn.state = ButtonState::Hover;
+        } else {
+            btn.state = ButtonState::Normal;
+        }
+        if (prev != btn.state) dirty = true;
+    };
+
+    release(btn_start_,    startClicked);
+    release(btn_stop_,     stopClicked);
+    release(btn_settings_, settingsClicked);
+    release(btn_close_,    closeClicked);
+    release(btn_minimize_, minimizeClicked);
+
+    if (dirty) Render();
+
+    // Route through ButtonActionRegistry — decoupled from MainWindow internals
+    auto& reg = ButtonActionRegistry::Get();
+    if (startClicked)    reg.Dispatch(ButtonId::Start);
+    if (stopClicked)     reg.Dispatch(ButtonId::Stop);
+    if (settingsClicked) reg.Dispatch(ButtonId::Settings);
+    if (closeClicked)    reg.Dispatch(ButtonId::Close);
+    if (minimizeClicked) reg.Dispatch(ButtonId::Minimize);
+}
+
+void MainWindow::OnMouseLeave() {
+    is_mouse_tracking_ = false;
+    bool dirty = false;
+
+    auto reset = [&](CustomButton& btn) {
+        if (btn.state != ButtonState::Normal) {
+            btn.state = ButtonState::Normal;
+            dirty = true;
+        }
+    };
+
+    reset(btn_start_); reset(btn_stop_); reset(btn_settings_);
+    reset(btn_close_); reset(btn_minimize_);
+    if (dirty) Render();
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// RegisterActions — wire all button handlers into ButtonActionRegistry
+//
+// Called once after the window is created.  Each lambda captures `this` so it
+// can update window state and trigger a re-render.  To change what a button
+// does, edit only this function — no other code needs touching.
+// ─────────────────────────────────────────────────────────────────────────────
+void MainWindow::RegisterActions() {
+    auto& reg = ButtonActionRegistry::Get();
+    reg.Clear(); // clean slate (safe to call Create() multiple times)
+
+    // ── Close ─────────────────────────────────────────────────────────────────
+    reg.Register(ButtonId::Close, [this] {
+        PostMessageW(hwnd_, WM_CLOSE, 0, 0);
+    });
+
+    // ── Minimize ─────────────────────────────────────────────────────────────
+    reg.Register(ButtonId::Minimize, [this] {
+        ShowWindow(hwnd_, SW_MINIMIZE);
+    });
+
+    // ── Start streaming ───────────────────────────────────────────────────────
+    reg.Register(ButtonId::Start, [this] {
+        bool started = true;
+        if (core_engine_) started = core_engine_->Start();
+        if (started) {
+            is_running_        = true;
+            btn_start_.enabled = false;
+            btn_start_.accent  = false;
+            btn_stop_.enabled  = true;
+            btn_start_.state   = ButtonState::Normal;
+            btn_stop_.state    = ButtonState::Normal;
+            std::string msg = "Streaming session started.";
+            if (logger_) logger_->Info(msg);
+            AppendLog("[INFO]  " + msg);
+        }
+        SetupLayout();
+        Render();
+    });
+
+    // ── Stop streaming ────────────────────────────────────────────────────────
+    reg.Register(ButtonId::Stop, [this] {
+        if (core_engine_) core_engine_->Stop();
+        is_running_        = false;
+        btn_start_.enabled = true;
+        btn_start_.accent  = true;
+        btn_stop_.enabled  = false;
+        btn_start_.state   = ButtonState::Normal;
+        btn_stop_.state    = ButtonState::Normal;
+        std::string msg = "Streaming session stopped.";
+        if (logger_) logger_->Info(msg);
+        AppendLog("[INFO]  " + msg);
+        SetupLayout();
+        Render();
+    });
+
+    // ── Settings ──────────────────────────────────────────────────────────────
+    reg.Register(ButtonId::Settings, [this] {
+        std::string msg = "Settings panel (placeholder — Phase 3).";
+        if (logger_) logger_->Info(msg);
+        AppendLog("[DEBUG] " + msg);
+    });
+}
+
+// Keep the old named methods as thin delegates so any external caller still
+// compiles — they simply forward into the registry.
+void MainWindow::OnStartClicked()    { ButtonActionRegistry::Get().Dispatch(ButtonId::Start);    }
+void MainWindow::OnStopClicked()     { ButtonActionRegistry::Get().Dispatch(ButtonId::Stop);     }
+void MainWindow::OnSettingsClicked() { ButtonActionRegistry::Get().Dispatch(ButtonId::Settings); }
+
+} // namespace audiostream::gui
+
