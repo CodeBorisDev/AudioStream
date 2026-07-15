@@ -1,0 +1,30 @@
+# Build directories
+build/
+bin/
+lib/
+out/
+
+# IDEs and Editors
+.vs/
+.idea/
+*.sln
+*.vcxproj
+*.user
+*.suo
+CMakeSettings.json
+CMakePresets.json
+
+# Compiler/build artifacts
+*.obj
+*.o
+*.lib
+*.a
+*.dll
+*.so
+*.dylib
+*.exe
+*.pdb
+
+# Local configurations and logs
+config/*.local.json
+*.log
