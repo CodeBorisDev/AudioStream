@@ -10,6 +10,7 @@
 #include "core/diagnostics_manager.h"
 #include "core/core_engine.h"
 #include "core/application_context.h"
+#include "audio/audio_engine.h"
 #include <memory>
 #include <iostream>
 
@@ -35,8 +36,12 @@ int main() {
         // ── 4. Core Engine subsystems (DI — no globals) ───────────────────────
         auto state_manager       = std::make_shared<audiostream::core::StateManager>();
         auto diagnostics_manager = std::make_shared<audiostream::core::DiagnosticsManager>(state_manager);
+        
+        // Instantiate modern Windows Audio Engine (WASAPI Loopback)
+        auto audio_engine        = std::make_shared<audiostream::audio::AudioEngine>(logger);
+        
         auto core_engine         = std::make_shared<audiostream::core::CoreEngine>(
-            logger, config, state_manager, diagnostics_manager
+            logger, config, state_manager, diagnostics_manager, audio_engine
         );
 
         // ── 5. Application Context (shared environment) ───────────────────────

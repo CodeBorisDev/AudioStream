@@ -4,6 +4,7 @@
 #include "logger/logger.h"
 #include "config/config_manager.h"
 #include "core/core_engine.h"
+#include "core/interfaces/iaudio_engine.h"
 #include "core/state_manager.h"
 #include "core/diagnostics_manager.h"
 #include "utils/helpers.h"
@@ -42,7 +43,9 @@ MainWindow::MainWindow(std::shared_ptr<logger::Logger>        logger,
       config_(std::move(config)),
       core_engine_(std::move(coreEngine)) {
     log_brush_     = CreateSolidBrush(log_bg_ref_);
-    rect_titlebar_ = D2D1::RectF(0.f, 0.f, 760.f, 44.f);
+    rect_titlebar_ = D2D1::RectF(0.f, 0.f, 1120.f, 44.f);
+    btn_start_cap_.label = L"\u25B6  Start Cap";
+    btn_stop_cap_.label  = L"\u25A0  Stop Cap";
 }
 
 MainWindow::~MainWindow() {
@@ -262,26 +265,24 @@ void MainWindow::SetupLayout() {
     btn_minimize_.label = L"–";
     btn_minimize_.enabled = true;
 
-    // Action buttons row
+    // Action buttons row and card division (3 columns side-by-side)
     constexpr float PAD = 20.f;
-    constexpr float CARD_H = 230.f;
+    constexpr float GAP = 12.f;
+    constexpr float CARD_H = 246.f;
     float cardTop = TB_H + PAD;
     float cardBot = cardTop + CARD_H;
-    float halfW   = (W - PAD * 2.f - 12.f) / 2.f;
+    
+    // Divide client area into 3 columns
+    float cardWidth = (W - PAD * 2.f - GAP * 2.f) / 3.f;
 
-    // Distribute 3 buttons inside the left card with 16.f margin on left/right and 8.f gaps
     constexpr float CARD_MARGIN = 16.f;
     constexpr float BTN_GAP     = 8.f;
     constexpr float BH          = 32.f;
-    float cardLeft              = PAD;
-    float cardWidth             = halfW;
+    float BY                    = cardBot - CARD_MARGIN - BH;
 
-    float totalGaps = BTN_GAP * 2.f;
-    float totalMargins = CARD_MARGIN * 2.f;
-    float BW = (cardWidth - totalMargins - totalGaps) / 3.f;
-
-    // Place buttons 16.f from the bottom of the card
-    float BY = cardBot - CARD_MARGIN - BH;
+    // ── Card 1: System Status Buttons ─────────────────────────────────────────
+    float cardLeft1 = PAD;
+    float BW1 = (cardWidth - CARD_MARGIN * 2.f - BTN_GAP * 2.f) / 3.f;
 
     // Sync button enabled/accent states dynamically with actual running state of the core engine
     bool running = false;
@@ -291,32 +292,52 @@ void MainWindow::SetupLayout() {
         running = is_running_;
     }
 
-    float btnStartLeft = cardLeft + CARD_MARGIN;
-    btn_start_.rect    = D2D1::RectF(btnStartLeft, BY, btnStartLeft + BW, BY + BH);
+    float btnStartLeft = cardLeft1 + CARD_MARGIN;
+    btn_start_.rect    = D2D1::RectF(btnStartLeft, BY, btnStartLeft + BW1, BY + BH);
     btn_start_.label   = L"\u25B6  Start";
     btn_start_.enabled = !running;
     btn_start_.accent  = !running;
 
-    float btnStopLeft  = btnStartLeft + BW + BTN_GAP;
-    btn_stop_.rect     = D2D1::RectF(btnStopLeft, BY, btnStopLeft + BW, BY + BH);
+    float btnStopLeft  = btnStartLeft + BW1 + BTN_GAP;
+    btn_stop_.rect     = D2D1::RectF(btnStopLeft, BY, btnStopLeft + BW1, BY + BH);
     btn_stop_.label    = L"\u25A0  Stop";
     btn_stop_.enabled  = running;
 
-    float btnSettingsLeft = btnStopLeft + BW + BTN_GAP;
-    btn_settings_.rect    = D2D1::RectF(btnSettingsLeft, BY, btnSettingsLeft + BW, BY + BH);
+    float btnSettingsLeft = btnStopLeft + BW1 + BTN_GAP;
+    btn_settings_.rect    = D2D1::RectF(btnSettingsLeft, BY, btnSettingsLeft + BW1, BY + BH);
     btn_settings_.label   = L"\u2699  Settings";
     btn_settings_.enabled = true;
 
-    // Log Card and textbox bounds
+    // ── Card 2: Audio Loopback Buttons ─────────────────────────────────────────
+    float cardLeft2 = PAD + cardWidth + GAP;
+    float BW2 = (cardWidth - CARD_MARGIN * 2.f - BTN_GAP) / 2.f;
+
+    bool capturing = false;
+    if (core_engine_ && core_engine_->GetAudioEngine()) {
+        capturing = core_engine_->GetAudioEngine()->IsCapturing();
+    }
+
+    float btnStartCapLeft = cardLeft2 + CARD_MARGIN;
+    btn_start_cap_.rect   = D2D1::RectF(btnStartCapLeft, BY, btnStartCapLeft + BW2, BY + BH);
+    btn_start_cap_.label  = L"\u25B6  Start Cap";
+    btn_start_cap_.enabled = !capturing;
+    btn_start_cap_.accent  = !capturing;
+
+    float btnStopCapLeft  = btnStartCapLeft + BW2 + BTN_GAP;
+    btn_stop_cap_.rect    = D2D1::RectF(btnStopCapLeft, BY, btnStopCapLeft + BW2, BY + BH);
+    btn_stop_cap_.label   = L"\u25A0  Stop Cap";
+    btn_stop_cap_.enabled  = capturing;
+
+    // Log Card and textbox bounds (below cards)
     constexpr float LOG_TOP = 330.f;
     if (hwnd_log_box_) {
-        // Position edit control inset by 12px within card boundaries (W - PAD = 740, H - PAD - 28 = 492)
-        float cardBot = H - PAD - 28.f;
+        // Position edit control inset by 12px within card boundaries
+        float cardBotLog = H - PAD - 28.f;
         SetWindowPos(hwnd_log_box_, nullptr,
                      static_cast<int>(PAD + 12.f),
                      static_cast<int>(LOG_TOP + 12.f),
                      static_cast<int>(W - (PAD + 12.f) * 2.f),
-                     static_cast<int>(cardBot - LOG_TOP - 24.f),
+                     static_cast<int>(cardBotLog - LOG_TOP - 24.f),
                      SWP_NOZORDER);
     }
 }
@@ -331,6 +352,15 @@ void MainWindow::SyncButtonStates() {
     btn_start_.enabled = !running;
     btn_start_.accent  = !running;
     btn_stop_.enabled  = running;
+
+    // Sync audio capture buttons with state
+    bool capturing = false;
+    if (core_engine_ && core_engine_->GetAudioEngine()) {
+        capturing = core_engine_->GetAudioEngine()->IsCapturing();
+    }
+    btn_start_cap_.enabled = !capturing;
+    btn_start_cap_.accent  = !capturing;
+    btn_stop_cap_.enabled  = capturing;
 }
 
 void MainWindow::CreateLogTextBox() {
@@ -372,20 +402,26 @@ void MainWindow::Render() {
     constexpr float PAD    = 20.f;
     constexpr float TB_H   = 44.f;
     constexpr float GAP    = 12.f;
-    constexpr float CARD_H = 230.f;
+    constexpr float CARD_H = 246.f;
     float cardTop = TB_H + PAD;
     float cardBot = cardTop + CARD_H;
-    float halfW   = (W - PAD * 2.f - GAP) / 2.f;
+    
+    // Divide client area into 3 columns
+    float cardWidth = (W - PAD * 2.f - GAP * 2.f) / 3.f;
 
-    D2D1_RECT_F leftCard  = D2D1::RectF(PAD,                cardTop, PAD + halfW,  cardBot);
-    D2D1_RECT_F rightCard = D2D1::RectF(PAD + halfW + GAP,  cardTop, W   - PAD,   cardBot);
+    D2D1_RECT_F leftCard   = D2D1::RectF(PAD, cardTop, PAD + cardWidth, cardBot);
+    D2D1_RECT_F middleCard = D2D1::RectF(PAD + cardWidth + GAP, cardTop, PAD + 2.f * cardWidth + GAP, cardBot);
+    D2D1_RECT_F rightCard  = D2D1::RectF(PAD + 2.f * cardWidth + 2.f * GAP, cardTop, W - PAD, cardBot);
 
     DrawStatusCard(leftCard);
+    DrawAudioCard(middleCard);
     DrawInfoCard(rightCard);
 
     DrawButton(btn_start_);
     DrawButton(btn_stop_);
     DrawButton(btn_settings_);
+    DrawButton(btn_start_cap_);
+    DrawButton(btn_stop_cap_);
 
     DrawLogSection(W, H);
     DrawFooter(W, H);
@@ -488,6 +524,90 @@ void MainWindow::DrawStatusCard(const D2D1_RECT_F& r) {
         ui_->DrawLabel(row.label,
                        D2D1::RectF(x, rowY, x + 70.f, rowY + 20.f),
                        tf_label_.Get(), Theme::TEXT_MUTED);
+        ui_->DrawLabel(row.value,
+                       D2D1::RectF(x + 74.f, rowY, r.right - 10.f, rowY + 20.f),
+                       tf_label_.Get(), Theme::TEXT);
+        rowY += 24.f;
+    }
+}
+
+void MainWindow::DrawAudioCard(const D2D1_RECT_F& r) {
+    ui_->DrawCard(r, 8.f);
+
+    float x = r.left + 16.f;
+    float y = r.top;
+
+    ui_->DrawLabel(L"Audio Loopback",
+                   D2D1::RectF(x, y + 14.f, r.right - 10.f, y + 34.f),
+                   tf_header_.Get(), Theme::TEXT);
+    ui_->DrawHSeparator(x, r.right - 16.f, y + 38.f);
+
+    std::wstring stateStr = L"Stopped";
+    std::wstring deviceStr = L"None";
+    std::wstring formatStr = L"No format detected";
+    std::wstring capturedStr = L"0 frames";
+    std::wstring droppedStr = L"0 frames";
+    std::wstring durationStr = L"00:00:00 (0% fill)";
+    bool capturing = false;
+
+    if (core_engine_ && core_engine_->GetAudioEngine()) {
+        auto ae = core_engine_->GetAudioEngine();
+        capturing = ae->IsCapturing();
+        
+        stateStr = capturing ? L"Capturing" : L"Stopped";
+        
+        auto stats = ae->GetStatistics();
+        if (stats) {
+            deviceStr = stats->GetDeviceName();
+            
+            // Format frame stats
+            capturedStr = std::to_wstring(stats->GetFramesCaptured()) + L" frames";
+            if (stats->GetSilentFrames() > 0) {
+                capturedStr += L" (" + std::to_wstring(stats->GetSilentFrames()) + L" silent)";
+            }
+            
+            droppedStr = std::to_wstring(stats->GetFramesDropped()) + L" frames";
+            
+            // Format capture duration and buffer fill
+            double durationSecs = stats->GetCaptureDurationSeconds();
+            int totalSecs = static_cast<int>(durationSecs);
+            int hours = totalSecs / 3600;
+            int mins = (totalSecs % 3600) / 60;
+            int secs = totalSecs % 60;
+            wchar_t timeBuf[32];
+            swprintf_s(timeBuf, L"%02d:%02d:%02d", hours, mins, secs);
+            
+            wchar_t fillBuf[64];
+            swprintf_s(fillBuf, L"%.1f%% fill", stats->GetBufferFillPercentage());
+            
+            durationStr = std::wstring(timeBuf) + L" (" + fillBuf + L")";
+        }
+        
+        auto fmt = ae->GetCaptureFormat();
+        if (fmt.sample_rate > 0) {
+            formatStr = fmt.GetFormatString();
+        }
+    }
+
+    ui_->DrawStatusBadge(D2D1::RectF(x, y + 46.f, x + 110.f, y + 68.f),
+                         stateStr,
+                         capturing);
+
+    struct Row { std::wstring label; std::wstring value; };
+    Row rows[] = {
+        {L"Device",    deviceStr},
+        {L"Format",    formatStr},
+        {L"Captured",  capturedStr},
+        {L"Dropped",   droppedStr},
+        {L"Duration",  durationStr},
+    };
+    float rowY = y + 76.f;
+    for (auto& row : rows) {
+        ui_->DrawLabel(row.label,
+                       D2D1::RectF(x, rowY, x + 70.f, rowY + 20.f),
+                       tf_label_.Get(), Theme::TEXT_MUTED);
+                       
+        // Give the value column more width for device names and formats
         ui_->DrawLabel(row.value,
                        D2D1::RectF(x + 74.f, rowY, r.right - 10.f, rowY + 20.f),
                        tf_label_.Get(), Theme::TEXT);
@@ -755,6 +875,7 @@ void MainWindow::OnMouseMove(int x, int y) {
     };
 
     hover(btn_start_); hover(btn_stop_); hover(btn_settings_);
+    hover(btn_start_cap_); hover(btn_stop_cap_);
     hover(btn_close_); hover(btn_minimize_);
     if (dirty) Render();
 }
@@ -772,6 +893,7 @@ void MainWindow::OnLButtonDown(int x, int y) {
     };
 
     press(btn_start_); press(btn_stop_); press(btn_settings_);
+    press(btn_start_cap_); press(btn_stop_cap_);
     press(btn_close_); press(btn_minimize_);
     if (dirty) Render();
 }
@@ -782,6 +904,8 @@ void MainWindow::OnLButtonUp(int x, int y) {
     bool startClicked    = false;
     bool stopClicked     = false;
     bool settingsClicked = false;
+    bool startCapClicked = false;
+    bool stopCapClicked  = false;
     bool closeClicked    = false;
     bool minimizeClicked = false;
     bool dirty           = false;
@@ -799,11 +923,13 @@ void MainWindow::OnLButtonUp(int x, int y) {
         if (prev != btn.state) dirty = true;
     };
 
-    release(btn_start_,    startClicked);
-    release(btn_stop_,     stopClicked);
-    release(btn_settings_, settingsClicked);
-    release(btn_close_,    closeClicked);
-    release(btn_minimize_, minimizeClicked);
+    release(btn_start_,     startClicked);
+    release(btn_stop_,      stopClicked);
+    release(btn_settings_,  settingsClicked);
+    release(btn_start_cap_, startCapClicked);
+    release(btn_stop_cap_,  stopCapClicked);
+    release(btn_close_,     closeClicked);
+    release(btn_minimize_,  minimizeClicked);
 
     if (dirty) Render();
 
@@ -812,6 +938,8 @@ void MainWindow::OnLButtonUp(int x, int y) {
     if (startClicked)    reg.Dispatch(ButtonId::Start);
     if (stopClicked)     reg.Dispatch(ButtonId::Stop);
     if (settingsClicked) reg.Dispatch(ButtonId::Settings);
+    if (startCapClicked) reg.Dispatch(ButtonId::StartCapture);
+    if (stopCapClicked)  reg.Dispatch(ButtonId::StopCapture);
     if (closeClicked)    reg.Dispatch(ButtonId::Close);
     if (minimizeClicked) reg.Dispatch(ButtonId::Minimize);
 }
@@ -828,6 +956,7 @@ void MainWindow::OnMouseLeave() {
     };
 
     reset(btn_start_); reset(btn_stop_); reset(btn_settings_);
+    reset(btn_start_cap_); reset(btn_stop_cap_);
     reset(btn_close_); reset(btn_minimize_);
     if (dirty) Render();
 }
@@ -894,13 +1023,38 @@ void MainWindow::RegisterActions() {
         if (logger_) logger_->Info(msg);
         AppendLog("[DEBUG] " + msg);
     });
+
+    // ── Start Capture ─────────────────────────────────────────────────────────
+    reg.Register(ButtonId::StartCapture, [this] {
+        if (core_engine_ && core_engine_->GetAudioEngine()) {
+            if (core_engine_->GetAudioEngine()->StartCapture()) {
+                AppendLog("[INFO]  Audio capture started.");
+            } else {
+                AppendLog("[ERROR] Failed to start audio capture.");
+            }
+        }
+        SetupLayout();
+        Render();
+    });
+
+    // ── Stop Capture ──────────────────────────────────────────────────────────
+    reg.Register(ButtonId::StopCapture, [this] {
+        if (core_engine_ && core_engine_->GetAudioEngine()) {
+            core_engine_->GetAudioEngine()->StopCapture();
+            AppendLog("[INFO]  Audio capture stopped.");
+        }
+        SetupLayout();
+        Render();
+    });
 }
 
 // Keep the old named methods as thin delegates so any external caller still
 // compiles — they simply forward into the registry.
-void MainWindow::OnStartClicked()    { ButtonActionRegistry::Get().Dispatch(ButtonId::Start);    }
-void MainWindow::OnStopClicked()     { ButtonActionRegistry::Get().Dispatch(ButtonId::Stop);     }
-void MainWindow::OnSettingsClicked() { ButtonActionRegistry::Get().Dispatch(ButtonId::Settings); }
+void MainWindow::OnStartClicked()        { ButtonActionRegistry::Get().Dispatch(ButtonId::Start);        }
+void MainWindow::OnStopClicked()         { ButtonActionRegistry::Get().Dispatch(ButtonId::Stop);         }
+void MainWindow::OnSettingsClicked()     { ButtonActionRegistry::Get().Dispatch(ButtonId::Settings);     }
+void MainWindow::OnStartCaptureClicked() { ButtonActionRegistry::Get().Dispatch(ButtonId::StartCapture); }
+void MainWindow::OnStopCaptureClicked()  { ButtonActionRegistry::Get().Dispatch(ButtonId::StopCapture);  }
 
 } // namespace audiostream::gui
 

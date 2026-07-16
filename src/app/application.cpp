@@ -85,7 +85,7 @@ bool Application::Initialize() {
         std::wstring wtitle = utils::ToWideString(
             std::string(audiostream::version::APP_NAME)
         );
-        if (!main_window_->Create(wtitle, 760, 540)) {
+        if (!main_window_->Create(wtitle, 1120, 540)) {
             if (logger_) logger_->Error("Failed to initialize Main GUI Window.");
             return false;
         }

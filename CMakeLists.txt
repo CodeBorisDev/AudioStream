@@ -46,6 +46,22 @@ add_library(utils STATIC
 )
 target_include_directories(utils PUBLIC include)
 
+# 1.5 Audio (STATIC) — Windows Audio capture engine, device enumeration, WASAPI loopback
+add_library(audio STATIC
+    src/audio/wasapi/com_initializer.cpp
+    src/audio/wasapi/wasapi_helpers.cpp
+    src/audio/ring_buffer.cpp
+    src/audio/capture_statistics.cpp
+    src/audio/device_manager.cpp
+    src/audio/capture_session.cpp
+    src/audio/audio_engine.cpp
+)
+target_include_directories(audio PUBLIC include)
+target_link_libraries(audio PUBLIC logger utils)
+if(WIN32)
+    target_link_libraries(audio PUBLIC ole32 oleaut32 uuid)
+endif()
+
 # 2. Core (STATIC) — application lifecycle, state, diagnostics, timing
 add_library(core STATIC
     src/core/clock.cpp
@@ -57,7 +73,7 @@ add_library(core STATIC
 )
 target_include_directories(core PUBLIC include)
 if(WIN32)
-    target_link_libraries(core PUBLIC psapi)
+    target_link_libraries(core PUBLIC audio psapi)
 endif()
 
 # 3. Logger (STATIC)

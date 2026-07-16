@@ -67,6 +67,7 @@ private:
     // ── Render helpers ───────────────────────────────────────────────────────
     void DrawTitlebar(float width);
     void DrawStatusCard(const D2D1_RECT_F& r);
+    void DrawAudioCard(const D2D1_RECT_F& r);
     void DrawInfoCard(const D2D1_RECT_F& r);
     void DrawLogSection(float W, float H);
     void DrawFooter(float width, float height);
@@ -82,6 +83,8 @@ private:
     void OnStartClicked();
     void OnStopClicked();
     void OnSettingsClicked();
+    void OnStartCaptureClicked();
+    void OnStopCaptureClicked();
     void RegisterActions();           // wires all handlers into ButtonActionRegistry
 
     // ── Dependencies ─────────────────────────────────────────────────────────
@@ -121,6 +124,8 @@ private:
     CustomButton btn_start_;
     CustomButton btn_stop_;
     CustomButton btn_settings_;
+    CustomButton btn_start_cap_;
+    CustomButton btn_stop_cap_;
     CustomButton btn_close_;
     CustomButton btn_minimize_;
 

@@ -41,6 +41,17 @@ bool ConfigManager::Load() {
         config_.startup_with_windows = data.value("startup_with_windows", core::DEFAULT_STARTUP_WITH_WINDOWS);
         config_.theme                = data.value("theme",                std::string(core::DEFAULT_THEME));
         config_.log_level            = data.value("log_level",            std::string(core::DEFAULT_LOG_LEVEL));
+
+        if (data.contains("audio")) {
+            auto audioData = data["audio"];
+            config_.audio.preferred_device   = audioData.value("preferred_device",   std::string(core::DEFAULT_PREFERRED_DEVICE));
+            config_.audio.buffer_size_ms     = audioData.value("buffer_size_ms",     core::DEFAULT_BUFFER_SIZE_MS);
+            config_.audio.auto_start_capture = audioData.value("auto_start_capture", core::DEFAULT_AUTO_START_CAPTURE);
+        } else {
+            config_.audio.preferred_device   = core::DEFAULT_PREFERRED_DEVICE;
+            config_.audio.buffer_size_ms     = core::DEFAULT_BUFFER_SIZE_MS;
+            config_.audio.auto_start_capture = core::DEFAULT_AUTO_START_CAPTURE;
+        }
         
         if (logger_) {
             logger_->Info("Configuration loaded successfully from: " + config_path_);
@@ -79,6 +90,12 @@ bool ConfigManager::Save() {
         data["startup_with_windows"] = config_.startup_with_windows;
         data["theme"]                = config_.theme;
         data["log_level"]            = config_.log_level;
+
+        json audioData;
+        audioData["preferred_device"]   = config_.audio.preferred_device;
+        audioData["buffer_size_ms"]     = config_.audio.buffer_size_ms;
+        audioData["auto_start_capture"] = config_.audio.auto_start_capture;
+        data["audio"] = audioData;
 
         f << data.dump(4);
         if (logger_) {
@@ -124,6 +141,10 @@ void ConfigManager::SetToDefaults() {
     config_.startup_with_windows = core::DEFAULT_STARTUP_WITH_WINDOWS;
     config_.theme                = core::DEFAULT_THEME;
     config_.log_level            = core::DEFAULT_LOG_LEVEL;
+
+    config_.audio.preferred_device   = core::DEFAULT_PREFERRED_DEVICE;
+    config_.audio.buffer_size_ms     = core::DEFAULT_BUFFER_SIZE_MS;
+    config_.audio.auto_start_capture = core::DEFAULT_AUTO_START_CAPTURE;
 }
 
 } // namespace audiostream::config

@@ -32,4 +32,9 @@ constexpr bool             DEFAULT_STARTUP_WITH_WINDOWS  = false;   // app regis
 constexpr std::string_view DEFAULT_THEME        = "dark";
 constexpr std::string_view DEFAULT_LOG_LEVEL    = "INFO";
 
+// ── Default audio configuration values ───────────────────────────────────────
+constexpr std::string_view DEFAULT_PREFERRED_DEVICE   = "default";
+constexpr int              DEFAULT_BUFFER_SIZE_MS     = 20;
+constexpr bool             DEFAULT_AUTO_START_CAPTURE = false;
+
 } // namespace audiostream::core

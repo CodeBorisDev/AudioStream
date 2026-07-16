@@ -11,6 +11,7 @@ class StateManager;
 class DiagnosticsManager;
 class PerformanceTimer;
 class Clock;
+class IAudioEngine;
 
 class CoreEngine {
 public:
@@ -18,7 +19,8 @@ public:
         std::shared_ptr<logger::Logger>        logger,
         std::shared_ptr<config::ConfigManager> config,
         std::shared_ptr<StateManager>          stateManager,
-        std::shared_ptr<DiagnosticsManager>    diagnosticsManager
+        std::shared_ptr<DiagnosticsManager>    diagnosticsManager,
+        std::shared_ptr<IAudioEngine>          audioEngine = nullptr
     );
     ~CoreEngine();
 
@@ -34,12 +36,14 @@ public:
     // ── Accessors ─────────────────────────────────────────────────────────────
     const StateManager&       GetStateManager()       const;
     const DiagnosticsManager& GetDiagnosticsManager() const;
+    std::shared_ptr<IAudioEngine> GetAudioEngine()    const;
 
 private:
     std::shared_ptr<logger::Logger>        logger_;
     std::shared_ptr<config::ConfigManager> config_;
     std::shared_ptr<StateManager>          state_manager_;
     std::shared_ptr<DiagnosticsManager>    diagnostics_manager_;
+    std::shared_ptr<IAudioEngine>          audio_engine_;
     std::unique_ptr<PerformanceTimer>      init_timer_;
     std::unique_ptr<Clock>                 engine_clock_;
 

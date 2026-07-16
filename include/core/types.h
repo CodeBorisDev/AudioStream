@@ -11,6 +11,12 @@ enum class LogLevel {
     ERROR_LEVEL
 };
 
+struct AudioConfig {
+    std::string preferred_device = "default";
+    int         buffer_size_ms   = 20;
+    bool        auto_start_capture = false;
+};
+
 struct ServerConfig {
     std::string server_name;
     int         port         = 8080;
@@ -18,6 +24,7 @@ struct ServerConfig {
     bool        startup_with_windows = false;   // launch the app itself on Windows boot (registry)
     std::string theme;
     std::string log_level;
+    AudioConfig audio;
 };
 
 // Simple Result pattern wrapper for error propagation
