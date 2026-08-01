@@ -17,14 +17,31 @@ struct AudioConfig {
     bool        auto_start_capture = false;
 };
 
+struct EncoderConfig {
+    int  bitrate           = 192000;
+    int  frame_duration_ms = 20;
+    int  complexity        = 10;
+    bool vbr               = true;
+};
+
+struct NetworkConfig {
+    int         port                 = 5000;
+    std::string bind_address         = "0.0.0.0";
+    int         max_clients          = 8;
+    int         heartbeat_timeout_ms = 5000;
+};
+
 struct ServerConfig {
-    std::string server_name;
-    int         port         = 8080;
-    bool        auto_start   = false;           // auto-start the streaming server when the app opens
-    bool        startup_with_windows = false;   // launch the app itself on Windows boot (registry)
-    std::string theme;
-    std::string log_level;
-    AudioConfig audio;
+    std::string   server_name;
+    int           port                 = 8080;
+    bool          auto_start           = false; // auto-start streaming server when app opens
+    bool          startup_with_windows = false; // launch app on Windows boot
+    bool          audio_debug          = false; // enable detailed audio & pipeline developer statistics
+    std::string   theme;
+    std::string   log_level;
+    AudioConfig   audio;
+    EncoderConfig encoder;
+    NetworkConfig network;
 };
 
 // Simple Result pattern wrapper for error propagation

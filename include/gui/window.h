@@ -4,6 +4,7 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include <chrono>
 #include <windows.h>
 #include <d3d11.h>
 #include <d2d1_1.h>
@@ -40,7 +41,7 @@ public:
     MainWindow(const MainWindow&)            = delete;
     MainWindow& operator=(const MainWindow&) = delete;
 
-    bool Create(std::wstring_view title, int width = 760, int height = 540);
+    bool Create(std::wstring_view title, int width = 780, int height = 560);
     void Show(int nCmdShow);
     bool ProcessMessages();
     void AppendLog(std::string_view message);
@@ -57,6 +58,7 @@ private:
     bool CreateDeviceResources();
     void DiscardDeviceResources();
     void Render();
+    void SyncTheme();
     void ResizeSwapChain(int width, int height);
 
     // ── Layout / controls ────────────────────────────────────────────────────
@@ -68,7 +70,6 @@ private:
     void DrawTitlebar(float width);
     void DrawStatusCard(const D2D1_RECT_F& r);
     void DrawAudioCard(const D2D1_RECT_F& r);
-    void DrawInfoCard(const D2D1_RECT_F& r);
     void DrawLogSection(float W, float H);
     void DrawFooter(float width, float height);
     void DrawButton(const CustomButton& btn);
@@ -135,6 +136,7 @@ private:
     // ── State ────────────────────────────────────────────────────────────────
     bool is_running_       = false;
     bool is_mouse_tracking_= false;
+    std::chrono::steady_clock::time_point session_start_time_{};
 };
 
 } // namespace audiostream::gui

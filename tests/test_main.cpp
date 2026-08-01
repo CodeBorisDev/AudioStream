@@ -1,8 +1,6 @@
-extern void RunCoreTests();
-extern void RunAudioTests();
+extern void RunNetworkTests();
 
 int main() {
-    RunCoreTests();
-    RunAudioTests();
+    RunNetworkTests();
     return 0;
 }

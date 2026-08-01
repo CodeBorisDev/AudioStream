@@ -37,4 +37,16 @@ constexpr std::string_view DEFAULT_PREFERRED_DEVICE   = "default";
 constexpr int              DEFAULT_BUFFER_SIZE_MS     = 20;
 constexpr bool             DEFAULT_AUTO_START_CAPTURE = false;
 
+// ── Default encoder configuration values ─────────────────────────────────────
+constexpr int  DEFAULT_ENCODER_BITRATE           = 192000;
+constexpr int  DEFAULT_ENCODER_FRAME_DURATION_MS = 20;
+constexpr int  DEFAULT_ENCODER_COMPLEXITY        = 10;
+constexpr bool DEFAULT_ENCODER_VBR               = true;
+
+// ── Default network configuration values ─────────────────────────────────────
+constexpr int              DEFAULT_NETWORK_PORT         = 5000;
+constexpr std::string_view DEFAULT_BIND_ADDRESS         = "0.0.0.0";
+constexpr int              DEFAULT_MAX_CLIENTS          = 8;
+constexpr int              DEFAULT_HEARTBEAT_TIMEOUT_MS = 5000;
+
 } // namespace audiostream::core

@@ -20,7 +20,11 @@ public:
 
     // Getters and setters
     const core::ServerConfig& GetConfig() const { return config_; }
+    core::ServerConfig& GetMutableConfig() { return config_; }
     void SetServerName(std::string_view name);
+#ifdef SetPort
+#undef SetPort
+#endif
     void SetPort(int port);
     void SetAutoStart(bool autostart);
     void SetStartupWithWindows(bool enable);

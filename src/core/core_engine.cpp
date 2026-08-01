@@ -121,19 +121,6 @@ void CoreEngine::Shutdown() {
 }
 
 void CoreEngine::Update() {
-    // Consume (pop & discard) frames from the ring buffer in Phase 3 to
-    // demonstrate a healthy capture pipeline (0 drops, 0% fill).
-    // In Phase 4, the real Encoder thread will take over this consumer role.
-    if (audio_engine_) {
-        auto rb = audio_engine_->GetRingBuffer();
-        if (rb && audio_engine_->IsCapturing()) {
-            audiostream::audio::PCMFrame dummyFrame;
-            while (rb->Pop(dummyFrame)) {
-                // Discard frames to simulate active encoding consumption
-            }
-        }
-    }
-
     if (!running_) return;
     engine_clock_->Tick();
 }

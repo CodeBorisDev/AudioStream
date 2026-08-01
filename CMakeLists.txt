@@ -55,11 +55,29 @@ add_library(audio STATIC
     src/audio/device_manager.cpp
     src/audio/capture_session.cpp
     src/audio/audio_engine.cpp
+    src/audio/processing/pipeline_statistics.cpp
+    src/audio/processing/frame_validator.cpp
+    src/audio/processing/audio_clock.cpp
+    src/audio/processing/audio_frame_queue.cpp
+    src/audio/processing/audio_processor.cpp
+    src/audio/processing/audio_pipeline.cpp
+    src/audio/encoder/packet_queue.cpp
+    src/audio/encoder/encoder_statistics.cpp
+    src/audio/encoder/opus_encoder_wrapper.cpp
+    src/audio/encoder/encoder_worker.cpp
+    src/network/protocol/packet_types.cpp
+    src/network/protocol/packet_serializer.cpp
+    src/network/protocol/packet_deserializer.cpp
+    src/network/udp_socket.cpp
+    src/network/client_manager.cpp
+    src/network/network_statistics.cpp
+    src/network/packet_sender.cpp
+    src/network/streaming_manager.cpp
 )
 target_include_directories(audio PUBLIC include)
 target_link_libraries(audio PUBLIC logger utils)
 if(WIN32)
-    target_link_libraries(audio PUBLIC ole32 oleaut32 uuid)
+    target_link_libraries(audio PUBLIC ole32 oleaut32 uuid ws2_32 iphlpapi)
 endif()
 
 # 2. Core (STATIC) — application lifecycle, state, diagnostics, timing
@@ -102,6 +120,7 @@ target_link_libraries(config PUBLIC nlohmann_json::nlohmann_json logger utils co
 add_library(gui STATIC
     src/gui/window.cpp
     src/gui/ui_renderer.cpp
+    src/gui/settings_dialog.cpp
 )
 target_include_directories(gui PUBLIC include)
 target_link_libraries(gui PUBLIC platform logger config utils core)

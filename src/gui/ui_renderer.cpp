@@ -73,7 +73,7 @@ void UIRenderer::DrawLabel(std::wstring_view text, const D2D1_RECT_F& rect,
 // ── Status badge (pill with dot) ─────────────────────────────────────────────
 void UIRenderer::DrawStatusBadge(const D2D1_RECT_F& rect, std::wstring_view label,
                                   bool active) {
-    D2D1_COLOR_F dotColor   = active ? Theme::SUCCESS : Theme::TEXT_MUTED;
+    D2D1_COLOR_F dotColor   = active ? Theme::SUCCESS : Theme::TextMuted();
     D2D1_COLOR_F badgeFill  = active
         ? D2D1_COLOR_F{0.133f, 0.773f, 0.369f, 0.12f}
         : D2D1_COLOR_F{0.5f,   0.5f,   0.5f,   0.10f};
@@ -99,7 +99,7 @@ void UIRenderer::DrawStatusBadge(const D2D1_RECT_F& rect, std::wstring_view labe
                               DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
                               12.0f, L"en-us", &fmt);
         if (fmt) {
-            DrawLabel(label, textRect, fmt.Get(), active ? Theme::SUCCESS : Theme::TEXT_MUTED,
+            DrawLabel(label, textRect, fmt.Get(), active ? Theme::SUCCESS : Theme::TextMuted(),
                       DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         }
     }
@@ -113,7 +113,7 @@ void UIRenderer::DrawHSeparator(float x0, float x1, float y,
 
 // ── Card ─────────────────────────────────────────────────────────────────────
 void UIRenderer::DrawCard(const D2D1_RECT_F& rect, float radius) {
-    FillAndStrokeRoundedRect(rect, radius, Theme::SURFACE, Theme::BORDER, 1.0f);
+    FillAndStrokeRoundedRect(rect, radius, Theme::Surface(), Theme::Border(), 1.0f);
 }
 
 // ── Card accent top border ────────────────────────────────────────────────────

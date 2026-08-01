@@ -39,6 +39,7 @@ bool ConfigManager::Load() {
         config_.port                 = data.value("port",                 core::DEFAULT_PORT);
         config_.auto_start           = data.value("auto_start",           core::DEFAULT_AUTO_START);
         config_.startup_with_windows = data.value("startup_with_windows", core::DEFAULT_STARTUP_WITH_WINDOWS);
+        config_.audio_debug          = data.value("audio_debug",          false);
         config_.theme                = data.value("theme",                std::string(core::DEFAULT_THEME));
         config_.log_level            = data.value("log_level",            std::string(core::DEFAULT_LOG_LEVEL));
 
@@ -51,6 +52,32 @@ bool ConfigManager::Load() {
             config_.audio.preferred_device   = core::DEFAULT_PREFERRED_DEVICE;
             config_.audio.buffer_size_ms     = core::DEFAULT_BUFFER_SIZE_MS;
             config_.audio.auto_start_capture = core::DEFAULT_AUTO_START_CAPTURE;
+        }
+
+        if (data.contains("encoder")) {
+            auto encData = data["encoder"];
+            config_.encoder.bitrate           = encData.value("bitrate",           core::DEFAULT_ENCODER_BITRATE);
+            config_.encoder.frame_duration_ms = encData.value("frame_duration_ms", core::DEFAULT_ENCODER_FRAME_DURATION_MS);
+            config_.encoder.complexity        = encData.value("complexity",        core::DEFAULT_ENCODER_COMPLEXITY);
+            config_.encoder.vbr               = encData.value("vbr",               core::DEFAULT_ENCODER_VBR);
+        } else {
+            config_.encoder.bitrate           = core::DEFAULT_ENCODER_BITRATE;
+            config_.encoder.frame_duration_ms = core::DEFAULT_ENCODER_FRAME_DURATION_MS;
+            config_.encoder.complexity        = core::DEFAULT_ENCODER_COMPLEXITY;
+            config_.encoder.vbr               = core::DEFAULT_ENCODER_VBR;
+        }
+
+        if (data.contains("network")) {
+            auto netData = data["network"];
+            config_.network.port                 = netData.value("port",                 core::DEFAULT_NETWORK_PORT);
+            config_.network.bind_address         = netData.value("bind_address",         std::string(core::DEFAULT_BIND_ADDRESS));
+            config_.network.max_clients          = netData.value("max_clients",          core::DEFAULT_MAX_CLIENTS);
+            config_.network.heartbeat_timeout_ms = netData.value("heartbeat_timeout_ms", core::DEFAULT_HEARTBEAT_TIMEOUT_MS);
+        } else {
+            config_.network.port                 = core::DEFAULT_NETWORK_PORT;
+            config_.network.bind_address         = core::DEFAULT_BIND_ADDRESS;
+            config_.network.max_clients          = core::DEFAULT_MAX_CLIENTS;
+            config_.network.heartbeat_timeout_ms = core::DEFAULT_HEARTBEAT_TIMEOUT_MS;
         }
         
         if (logger_) {
@@ -88,6 +115,7 @@ bool ConfigManager::Save() {
         data["port"]                 = config_.port;
         data["auto_start"]           = config_.auto_start;
         data["startup_with_windows"] = config_.startup_with_windows;
+        data["audio_debug"]          = config_.audio_debug;
         data["theme"]                = config_.theme;
         data["log_level"]            = config_.log_level;
 
@@ -96,6 +124,20 @@ bool ConfigManager::Save() {
         audioData["buffer_size_ms"]     = config_.audio.buffer_size_ms;
         audioData["auto_start_capture"] = config_.audio.auto_start_capture;
         data["audio"] = audioData;
+
+        json encoderData;
+        encoderData["bitrate"]           = config_.encoder.bitrate;
+        encoderData["frame_duration_ms"] = config_.encoder.frame_duration_ms;
+        encoderData["complexity"]        = config_.encoder.complexity;
+        encoderData["vbr"]               = config_.encoder.vbr;
+        data["encoder"] = encoderData;
+
+        json netData;
+        netData["port"]                 = config_.network.port;
+        netData["bind_address"]         = config_.network.bind_address;
+        netData["max_clients"]          = config_.network.max_clients;
+        netData["heartbeat_timeout_ms"] = config_.network.heartbeat_timeout_ms;
+        data["network"] = netData;
 
         f << data.dump(4);
         if (logger_) {
@@ -145,6 +187,16 @@ void ConfigManager::SetToDefaults() {
     config_.audio.preferred_device   = core::DEFAULT_PREFERRED_DEVICE;
     config_.audio.buffer_size_ms     = core::DEFAULT_BUFFER_SIZE_MS;
     config_.audio.auto_start_capture = core::DEFAULT_AUTO_START_CAPTURE;
+
+    config_.encoder.bitrate           = core::DEFAULT_ENCODER_BITRATE;
+    config_.encoder.frame_duration_ms = core::DEFAULT_ENCODER_FRAME_DURATION_MS;
+    config_.encoder.complexity        = core::DEFAULT_ENCODER_COMPLEXITY;
+    config_.encoder.vbr               = core::DEFAULT_ENCODER_VBR;
+
+    config_.network.port                 = core::DEFAULT_NETWORK_PORT;
+    config_.network.bind_address         = core::DEFAULT_BIND_ADDRESS;
+    config_.network.max_clients          = core::DEFAULT_MAX_CLIENTS;
+    config_.network.heartbeat_timeout_ms = core::DEFAULT_HEARTBEAT_TIMEOUT_MS;
 }
 
 } // namespace audiostream::config

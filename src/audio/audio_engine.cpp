@@ -10,11 +10,14 @@ AudioEngine::AudioEngine(std::shared_ptr<logger::Logger> logger)
     // SPSC Pre-allocated buffers
     // 250 slots (~5 seconds of 20ms frame blocks)
     // 128KB max frame size (supports extreme formats up to 192kHz 8ch float)
-    ring_buffer_ = std::make_shared<RingBuffer>(250, 131072);
-    statistics_ = std::make_shared<CaptureStatistics>();
+    ring_buffer_       = std::make_shared<RingBuffer>(250, 131072);
+    statistics_        = std::make_shared<CaptureStatistics>();
     
-    device_manager_ = std::make_shared<DeviceManager>(logger_);
-    capture_session_ = std::make_shared<CaptureSession>(logger_, ring_buffer_, statistics_);
+    device_manager_    = std::make_shared<DeviceManager>(logger_);
+    capture_session_   = std::make_shared<CaptureSession>(logger_, ring_buffer_, statistics_);
+    pipeline_          = std::make_shared<processing::AudioPipeline>(logger_);
+    encoder_worker_    = std::make_shared<encoder::EncoderWorker>(logger_);
+    streaming_manager_ = std::make_shared<network::StreamingManager>(logger_);
 }
 
 AudioEngine::~AudioEngine() {
@@ -25,7 +28,7 @@ bool AudioEngine::Initialize() {
     if (initialized_) return true;
 
     if (logger_) {
-        logger_->Info("[AudioEngine] Initializing Audio Engine subsystem...");
+        logger_->Info("[AudioEngine] Initializing Audio Engine & Network subsystems...");
     }
 
     if (!device_manager_->Initialize()) {
@@ -65,21 +68,58 @@ bool AudioEngine::StartCapture() {
     if (IsCapturing()) return true;
 
     if (logger_) {
-        logger_->Info("[AudioEngine] Starting audio capture session...");
+        logger_->Info("[AudioEngine] Starting audio capture, processing pipeline, Opus encoder & UDP network streaming...");
     }
 
-    // Reset ring buffer and statistics
+    // Reset ring buffer and capture statistics
     ring_buffer_->Clear();
     statistics_->Reset();
 
-    // Start WASAPI loopback capture
+    // 1. Start WASAPI loopback capture session
     if (!capture_session_->Start(selected_device_id_, buffer_size_ms_)) {
         if (logger_) logger_->Error("[AudioEngine] Failed to start WASAPI CaptureSession.");
         return false;
     }
 
+    AudioFormat format = capture_session_->GetCaptureFormat();
+
+    // 2. Initialize and start Audio Processing Pipeline
+    if (pipeline_) {
+        pipeline_->Initialize(format);
+        if (!pipeline_->Start(ring_buffer_)) {
+            if (logger_) logger_->Error("[AudioEngine] Failed to start AudioPipeline worker thread.");
+            capture_session_->Stop();
+            return false;
+        }
+    }
+
+    // 3. Initialize and start Opus Encoder Worker
+    if (encoder_worker_ && pipeline_) {
+        core::EncoderConfig encConfig{192000, 20, 10, true}; // Default 192kbps Opus Audio
+        encoder_worker_->Initialize(format, encConfig);
+        if (!encoder_worker_->Start(pipeline_->GetOutputQueue())) {
+            if (logger_) logger_->Error("[AudioEngine] Failed to start EncoderWorker thread.");
+            if (pipeline_) pipeline_->Stop();
+            capture_session_->Stop();
+            return false;
+        }
+    }
+
+    // 4. Initialize and start Streaming Network Manager
+    if (streaming_manager_ && encoder_worker_) {
+        core::NetworkConfig netConfig{5000, "0.0.0.0", 8, 5000};
+        streaming_manager_->Initialize(netConfig);
+        if (!streaming_manager_->Start(encoder_worker_->GetPacketQueue())) {
+            if (logger_) logger_->Error("[AudioEngine] Failed to start StreamingManager threads.");
+            if (encoder_worker_) encoder_worker_->Stop();
+            if (pipeline_) pipeline_->Stop();
+            capture_session_->Stop();
+            return false;
+        }
+    }
+
     if (logger_) {
-        logger_->Info("[AudioEngine] Audio capture session started.");
+        logger_->Info("[AudioEngine] Audio capture session, pipeline, Opus encoder & UDP streaming started successfully.");
     }
     return true;
 }
@@ -88,13 +128,29 @@ void AudioEngine::StopCapture() {
     if (!IsCapturing()) return;
 
     if (logger_) {
-        logger_->Info("[AudioEngine] Stopping audio capture session...");
+        logger_->Info("[AudioEngine] Stopping audio capture, pipeline, Opus encoder & UDP network streaming...");
     }
 
+    // Stop WASAPI loopback capture
     capture_session_->Stop();
 
+    // Stop Audio Processing Pipeline
+    if (pipeline_) {
+        pipeline_->Stop();
+    }
+
+    // Stop Opus Encoder Worker
+    if (encoder_worker_) {
+        encoder_worker_->Stop();
+    }
+
+    // Stop Streaming Network Manager
+    if (streaming_manager_) {
+        streaming_manager_->Stop();
+    }
+
     if (logger_) {
-        logger_->Info("[AudioEngine] Audio capture session stopped.");
+        logger_->Info("[AudioEngine] Audio capture, pipeline, Opus encoder & streaming stopped cleanly.");
     }
 }
 
@@ -116,6 +172,46 @@ bool AudioEngine::IsCapturing() const {
 
 std::shared_ptr<CaptureStatistics> AudioEngine::GetStatistics() const {
     return statistics_;
+}
+
+std::shared_ptr<processing::PipelineStatistics> AudioEngine::GetPipelineStatistics() const {
+    return pipeline_ ? pipeline_->GetStatistics() : nullptr;
+}
+
+processing::PipelineState AudioEngine::GetPipelineState() const {
+    return pipeline_ ? pipeline_->GetState() : processing::PipelineState::Idle;
+}
+
+std::shared_ptr<encoder::EncoderStatistics> AudioEngine::GetEncoderStatistics() const {
+    return encoder_worker_ ? encoder_worker_->GetStatistics() : nullptr;
+}
+
+encoder::EncoderState AudioEngine::GetEncoderState() const {
+    return encoder_worker_ ? encoder_worker_->GetState() : encoder::EncoderState::Idle;
+}
+
+std::shared_ptr<encoder::PacketQueue> AudioEngine::GetEncodedPacketQueue() const {
+    return encoder_worker_ ? encoder_worker_->GetPacketQueue() : nullptr;
+}
+
+std::shared_ptr<network::NetworkStatistics> AudioEngine::GetNetworkStatistics() const {
+    return streaming_manager_ ? streaming_manager_->GetStatistics() : nullptr;
+}
+
+network::NetworkState AudioEngine::GetNetworkState() const {
+    return streaming_manager_ ? streaming_manager_->GetState() : network::NetworkState::Idle;
+}
+
+std::shared_ptr<network::ClientManager> AudioEngine::GetClientManager() const {
+    return streaming_manager_ ? streaming_manager_->GetClientManager() : nullptr;
+}
+
+std::string AudioEngine::GetServerIPAddress() const {
+    return streaming_manager_ ? streaming_manager_->GetServerIPAddress() : "127.0.0.1";
+}
+
+uint16_t AudioEngine::GetNetworkPort() const {
+    return streaming_manager_ ? streaming_manager_->GetPort() : 5000;
 }
 
 AudioFormat AudioEngine::GetCaptureFormat() const {

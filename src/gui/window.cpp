@@ -1,6 +1,7 @@
 #include "gui/window.h"
 #include "gui/ui_renderer.h"
 #include "gui/button_action.h"
+#include "gui/settings_dialog.h"
 #include "logger/logger.h"
 #include "config/config_manager.h"
 #include "core/core_engine.h"
@@ -90,8 +91,21 @@ bool MainWindow::Create(std::wstring_view title, int width, int height) {
         return false;
     }
 
+    // Force Windows 11 DWM Round Corners
+    #ifndef DWMWA_WINDOW_CORNER_PREFERENCE
+    #define DWMWA_WINDOW_CORNER_PREFERENCE 33
+    #endif
+    #ifndef DWMWCP_ROUND
+    #define DWMWCP_ROUND 2
+    #endif
+    DWORD cornerPref = DWMWCP_ROUND;
+    DwmSetWindowAttribute(hwnd_, static_cast<DWMWINDOWATTRIBUTE>(DWMWA_WINDOW_CORNER_PREFERENCE), &cornerPref, sizeof(cornerPref));
+
     MARGINS margins = {1, 1, 1, 1};
     DwmExtendFrameIntoClientArea(hwnd_, &margins);
+
+    // Force frame update and set exact initial window bounds immediately
+    SetWindowPos(hwnd_, nullptr, x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
 
     if (!InitDirectX()) {
         if (logger_) logger_->Error("DirectX Render target initialization failed.");
@@ -247,6 +261,8 @@ void MainWindow::ResizeSwapChain(int width, int height) {
 // Layout
 // ─────────────────────────────────────────────────────────────────────────────
 void MainWindow::SetupLayout() {
+    if (!hwnd_) return;
+
     RECT cr;
     GetClientRect(hwnd_, &cr);
     float W = static_cast<float>(cr.right  - cr.left);
@@ -256,26 +272,28 @@ void MainWindow::SetupLayout() {
     rect_titlebar_ = D2D1::RectF(0.f, 0.f, W, TB_H);
 
     // Titlebar system buttons
-    btn_close_.rect    = D2D1::RectF(W - 46.f, 0.f, W,        TB_H);
+    btn_close_.rect    = D2D1::RectF(W - 46.f, 0.f, W, TB_H);
     btn_close_.label   = L"✕";
     btn_close_.danger  = true;
     btn_close_.enabled = true;
 
-    btn_minimize_.rect  = D2D1::RectF(W - 92.f, 0.f, W - 46.f, TB_H);
-    btn_minimize_.label = L"–";
+    btn_minimize_.rect    = D2D1::RectF(W - 92.f, 0.f, W - 46.f, TB_H);
+    btn_minimize_.label   = L"–";
     btn_minimize_.enabled = true;
 
-    // Action buttons row and card division (3 columns side-by-side)
-    constexpr float PAD = 20.f;
-    constexpr float GAP = 12.f;
-    constexpr float CARD_H = 246.f;
-    float cardTop = TB_H + PAD;
-    float cardBot = cardTop + CARD_H;
-    
-    // Divide client area into 3 columns
-    float cardWidth = (W - PAD * 2.f - GAP * 2.f) / 3.f;
+    constexpr float PAD  = 16.f;
+    constexpr float GAP  = 14.f;
 
-    constexpr float CARD_MARGIN = 16.f;
+    bool debugMode = config_ ? config_->GetConfig().audio_debug : false;
+    float CARD_H   = debugMode ? 245.f : 210.f;
+
+    float cardTop = TB_H + 12.f;
+    float cardBot = cardTop + CARD_H;
+
+    // Divide client area into 2 equal-width cards
+    float cardWidth = (W - PAD * 2.f - GAP) / 2.f;
+
+    constexpr float CARD_MARGIN = 14.f;
     constexpr float BTN_GAP     = 8.f;
     constexpr float BH          = 32.f;
     float BY                    = cardBot - CARD_MARGIN - BH;
@@ -284,7 +302,6 @@ void MainWindow::SetupLayout() {
     float cardLeft1 = PAD;
     float BW1 = (cardWidth - CARD_MARGIN * 2.f - BTN_GAP * 2.f) / 3.f;
 
-    // Sync button enabled/accent states dynamically with actual running state of the core engine
     bool running = false;
     if (core_engine_) {
         running = core_engine_->GetStateManager().IsRunning();
@@ -308,37 +325,24 @@ void MainWindow::SetupLayout() {
     btn_settings_.label   = L"\u2699  Settings";
     btn_settings_.enabled = true;
 
-    // ── Card 2: Audio Loopback Buttons ─────────────────────────────────────────
-    float cardLeft2 = PAD + cardWidth + GAP;
-    float BW2 = (cardWidth - CARD_MARGIN * 2.f - BTN_GAP) / 2.f;
+    // Log Card and textbox bounds (below 2 cards)
+    float labelY     = cardBot + 12.f;
+    float logCardTop = labelY + 24.f;
+    float logCardBot = H - 28.f - 12.f;
 
-    bool capturing = false;
-    if (core_engine_ && core_engine_->GetAudioEngine()) {
-        capturing = core_engine_->GetAudioEngine()->IsCapturing();
-    }
-
-    float btnStartCapLeft = cardLeft2 + CARD_MARGIN;
-    btn_start_cap_.rect   = D2D1::RectF(btnStartCapLeft, BY, btnStartCapLeft + BW2, BY + BH);
-    btn_start_cap_.label  = L"\u25B6  Start Cap";
-    btn_start_cap_.enabled = !capturing;
-    btn_start_cap_.accent  = !capturing;
-
-    float btnStopCapLeft  = btnStartCapLeft + BW2 + BTN_GAP;
-    btn_stop_cap_.rect    = D2D1::RectF(btnStopCapLeft, BY, btnStopCapLeft + BW2, BY + BH);
-    btn_stop_cap_.label   = L"\u25A0  Stop Cap";
-    btn_stop_cap_.enabled  = capturing;
-
-    // Log Card and textbox bounds (below cards)
-    constexpr float LOG_TOP = 330.f;
     if (hwnd_log_box_) {
-        // Position edit control inset by 12px within card boundaries
-        float cardBotLog = H - PAD - 28.f;
-        SetWindowPos(hwnd_log_box_, nullptr,
-                     static_cast<int>(PAD + 12.f),
-                     static_cast<int>(LOG_TOP + 12.f),
-                     static_cast<int>(W - (PAD + 12.f) * 2.f),
-                     static_cast<int>(cardBotLog - LOG_TOP - 24.f),
-                     SWP_NOZORDER);
+        constexpr float insetX = 4.f;
+        constexpr float insetY = 4.f;
+        int boxX = static_cast<int>(PAD + insetX);
+        int boxY = static_cast<int>(logCardTop + insetY);
+        int boxW = static_cast<int>((W - PAD * 2.f) - insetX * 2.f);
+        int boxH = static_cast<int>((logCardBot - logCardTop) - insetY * 2.f);
+
+        if (boxW > 0 && boxH > 0) {
+            SetWindowPos(hwnd_log_box_, nullptr,
+                         boxX, boxY, boxW, boxH,
+                         SWP_NOZORDER);
+        }
     }
 }
 
@@ -352,15 +356,6 @@ void MainWindow::SyncButtonStates() {
     btn_start_.enabled = !running;
     btn_start_.accent  = !running;
     btn_stop_.enabled  = running;
-
-    // Sync audio capture buttons with state
-    bool capturing = false;
-    if (core_engine_ && core_engine_->GetAudioEngine()) {
-        capturing = core_engine_->GetAudioEngine()->IsCapturing();
-    }
-    btn_start_cap_.enabled = !capturing;
-    btn_start_cap_.accent  = !capturing;
-    btn_stop_cap_.enabled  = capturing;
 }
 
 void MainWindow::CreateLogTextBox() {
@@ -369,7 +364,6 @@ void MainWindow::CreateLogTextBox() {
                               DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                               CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Consolas");
 
-    // Create read-only Log box inset inside the card (LOG_TOP=330.f, cardBot=492.f)
     hwnd_log_box_ = CreateWindowExW(
         0, L"EDIT", L"",
         WS_VISIBLE | WS_CHILD | WS_VSCROLL |
@@ -385,8 +379,31 @@ void MainWindow::CreateLogTextBox() {
 // ─────────────────────────────────────────────────────────────────────────────
 // Render
 // ─────────────────────────────────────────────────────────────────────────────
+void MainWindow::SyncTheme() {
+    std::string themeName = config_ ? config_->GetConfig().theme : "Dark";
+    bool isDark = (themeName != "Light");
+    Theme::SetDarkTheme(isDark);
+
+    if (hwnd_log_box_) {
+        COLORREF newBg = isDark ? RGB(20, 20, 20) : RGB(245, 245, 250);
+        if (log_bg_ref_ != newBg) {
+            log_bg_ref_ = newBg;
+            if (isDark) {
+                SetWindowTheme(hwnd_log_box_, L"DarkMode_Explorer", nullptr);
+            } else {
+                SetWindowTheme(hwnd_log_box_, L"Explorer", nullptr);
+            }
+            if (log_brush_) DeleteObject(log_brush_);
+            log_brush_ = CreateSolidBrush(log_bg_ref_);
+            InvalidateRect(hwnd_log_box_, nullptr, TRUE);
+        }
+    }
+}
+
 void MainWindow::Render() {
+    SyncTheme();
     SyncButtonStates();
+    SetupLayout();
     if (!CreateDeviceResources() || !ui_) return;
 
     RECT cr;
@@ -395,33 +412,32 @@ void MainWindow::Render() {
     float H = static_cast<float>(cr.bottom - cr.top);
 
     d2d_context_->BeginDraw();
-    d2d_context_->Clear(Theme::BG);
+    d2d_context_->Clear(Theme::Bg());
 
     DrawTitlebar(W);
 
-    constexpr float PAD    = 20.f;
+    constexpr float PAD    = 16.f;
     constexpr float TB_H   = 44.f;
-    constexpr float GAP    = 12.f;
-    constexpr float CARD_H = 246.f;
-    float cardTop = TB_H + PAD;
+    constexpr float GAP    = 14.f;
+
+    bool debugMode = config_ ? config_->GetConfig().audio_debug : false;
+    float CARD_H   = debugMode ? 245.f : 210.f;
+
+    float cardTop = TB_H + 12.f;
     float cardBot = cardTop + CARD_H;
     
-    // Divide client area into 3 columns
-    float cardWidth = (W - PAD * 2.f - GAP * 2.f) / 3.f;
+    // Split top area into 2 equal-width cards
+    float cardWidth = (W - PAD * 2.f - GAP) / 2.f;
 
-    D2D1_RECT_F leftCard   = D2D1::RectF(PAD, cardTop, PAD + cardWidth, cardBot);
-    D2D1_RECT_F middleCard = D2D1::RectF(PAD + cardWidth + GAP, cardTop, PAD + 2.f * cardWidth + GAP, cardBot);
-    D2D1_RECT_F rightCard  = D2D1::RectF(PAD + 2.f * cardWidth + 2.f * GAP, cardTop, W - PAD, cardBot);
+    D2D1_RECT_F leftCard  = D2D1::RectF(PAD, cardTop, PAD + cardWidth, cardBot);
+    D2D1_RECT_F rightCard = D2D1::RectF(PAD + cardWidth + GAP, cardTop, W - PAD, cardBot);
 
     DrawStatusCard(leftCard);
-    DrawAudioCard(middleCard);
-    DrawInfoCard(rightCard);
+    DrawAudioCard(rightCard);
 
     DrawButton(btn_start_);
     DrawButton(btn_stop_);
     DrawButton(btn_settings_);
-    DrawButton(btn_start_cap_);
-    DrawButton(btn_stop_cap_);
 
     DrawLogSection(W, H);
     DrawFooter(W, H);
@@ -438,8 +454,8 @@ void MainWindow::Render() {
 // ─────────────────────────────────────────────────────────────────────────────
 void MainWindow::DrawTitlebar(float W) {
     constexpr float H = 44.f;
-    ui_->FillRoundedRect(D2D1::RectF(0.f, 0.f, W, H), 0.f, Theme::TITLEBAR);
-    ui_->DrawHSeparator(0.f, W, H - 0.5f, Theme::BORDER);
+    ui_->FillRoundedRect(D2D1::RectF(0.f, 0.f, W, H), 0.f, Theme::Titlebar());
+    ui_->DrawHSeparator(0.f, W, H - 0.5f, Theme::Border());
 
     // Accent left-edge strip
     ui_->FillRoundedRect(D2D1::RectF(0.f, 10.f, 3.f, 34.f), 1.5f, Theme::ACCENT);
@@ -448,13 +464,13 @@ void MainWindow::DrawTitlebar(float W) {
     std::wstring appName = utils::ToWideString(std::string(audiostream::version::APP_NAME));
     ui_->DrawLabel(appName,
                    D2D1::RectF(18.f, 0.f, W - 110.f, H),
-                   tf_title_.Get(), Theme::TEXT,
+                   tf_title_.Get(), Theme::Text(),
                    DWRITE_TEXT_ALIGNMENT_LEADING,
                    DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
 
     ui_->DrawLabel(std::wstring(L"v") + utils::ToWideString(audiostream::version::String()),
                    D2D1::RectF(175.f, 0.f, 260.f, H),
-                   tf_label_.Get(), Theme::TEXT_MUTED,
+                   tf_label_.Get(), Theme::TextMuted(),
                    DWRITE_TEXT_ALIGNMENT_LEADING,
                    DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
 
@@ -470,12 +486,14 @@ void MainWindow::DrawStatusCard(const D2D1_RECT_F& r) {
 
     ui_->DrawLabel(L"System Status",
                    D2D1::RectF(x, y + 14.f, r.right - 10.f, y + 34.f),
-                   tf_header_.Get(), Theme::TEXT);
+                   tf_header_.Get(), Theme::Text());
     ui_->DrawHSeparator(x, r.right - 16.f, y + 38.f);
 
     std::wstring stateStr = L"Idle";
-    std::wstring streamStr = L"Inactive";
+    std::wstring serverAddrStr = L"127.0.0.1:5000";
     std::wstring clientsStr = L"0 connected";
+    std::wstring bandwidthStr = L"0.0 kbps (0 pps)";
+    std::wstring queueStr = L"A:0 | E:0 | N:0";
     std::wstring uptimeStr = L"00:00:00";
     std::wstring memoryStr = L"0.00 MB";
     bool running = false;
@@ -486,17 +504,42 @@ void MainWindow::DrawStatusCard(const D2D1_RECT_F& r) {
         
         stateStr = utils::ToWideString(info.app_state);
         running = (info.app_state == "Running");
-        streamStr = running ? L"Active" : L"Inactive";
-        clientsStr = std::to_wstring(info.connected_clients) + L" connected";
 
-        // Format uptime: HH:MM:SS
-        int totalSecs = static_cast<int>(info.uptime_seconds);
-        int hours = totalSecs / 3600;
-        int mins = (totalSecs % 3600) / 60;
-        int secs = totalSecs % 60;
-        wchar_t timeBuf[32];
-        swprintf_s(timeBuf, L"%02d:%02d:%02d", hours, mins, secs);
-        uptimeStr = timeBuf;
+        if (auto ae = core_engine_->GetAudioEngine()) {
+            std::string ip = ae->GetServerIPAddress();
+            uint16_t port = ae->GetNetworkPort();
+            serverAddrStr = utils::ToWideString(ip + ":" + std::to_string(port));
+
+            auto netStats = ae->GetNetworkStatistics();
+            if (netStats) {
+                clientsStr = std::to_wstring(netStats->GetConnectedClients()) + L" connected";
+
+                wchar_t bwBuf[64];
+                swprintf_s(bwBuf, L"%.1f kbps (%.0f pps)", netStats->GetBitrateKbps(), netStats->GetPacketRatePps());
+                bandwidthStr = bwBuf;
+            }
+
+            size_t audioQ = ae->GetRingBuffer() ? ae->GetRingBuffer()->GetSize() : 0;
+            size_t encQ   = ae->GetEncodedPacketQueue() ? ae->GetEncodedPacketQueue()->GetSize() : 0;
+            size_t netQ   = ae->GetPipelineStatistics() ? ae->GetPipelineStatistics()->GetQueueSize() : 0;
+
+            wchar_t qBuf[64];
+            swprintf_s(qBuf, L"AQ:%zu | EQ:%zu | NQ:%zu", audioQ, encQ, netQ);
+            queueStr = qBuf;
+        }
+
+        if (running && session_start_time_.time_since_epoch().count() > 0) {
+            auto elapsedSecs = std::chrono::duration_cast<std::chrono::seconds>(
+                std::chrono::steady_clock::now() - session_start_time_).count();
+            int hours = static_cast<int>(elapsedSecs / 3600);
+            int mins  = static_cast<int>((elapsedSecs % 3600) / 60);
+            int secs  = static_cast<int>(elapsedSecs % 60);
+            wchar_t timeBuf[32];
+            swprintf_s(timeBuf, L"%02d:%02d:%02d", hours, mins, secs);
+            uptimeStr = timeBuf;
+        } else {
+            uptimeStr = L"00:00:00";
+        }
 
         // Format memory: MB with 2 decimal places
         double memMB = static_cast<double>(info.memory_usage_bytes) / (1024.0 * 1024.0);
@@ -505,7 +548,6 @@ void MainWindow::DrawStatusCard(const D2D1_RECT_F& r) {
         memoryStr = memBuf;
     } else {
         running = is_running_;
-        streamStr = running ? L"Active" : L"Inactive";
     }
 
     ui_->DrawStatusBadge(D2D1::RectF(x, y + 46.f, x + 110.f, y + 68.f),
@@ -514,20 +556,20 @@ void MainWindow::DrawStatusCard(const D2D1_RECT_F& r) {
 
     struct Row { std::wstring label; std::wstring value; };
     Row rows[] = {
-        {L"Stream",  streamStr},
-        {L"Clients", clientsStr},
-        {L"Uptime",  uptimeStr},
-        {L"Memory",  memoryStr},
+        {L"Address",   serverAddrStr},
+        {L"Bandwidth", bandwidthStr},
+        {L"Clients",   clientsStr},
+        {L"Uptime",    uptimeStr},
     };
     float rowY = y + 76.f;
     for (auto& row : rows) {
         ui_->DrawLabel(row.label,
                        D2D1::RectF(x, rowY, x + 70.f, rowY + 20.f),
-                       tf_label_.Get(), Theme::TEXT_MUTED);
+                       tf_label_.Get(), Theme::TextMuted());
         ui_->DrawLabel(row.value,
                        D2D1::RectF(x + 74.f, rowY, r.right - 10.f, rowY + 20.f),
-                       tf_label_.Get(), Theme::TEXT);
-        rowY += 24.f;
+                       tf_label_.Get(), Theme::Text());
+        rowY += 22.f;
     }
 }
 
@@ -537,126 +579,128 @@ void MainWindow::DrawAudioCard(const D2D1_RECT_F& r) {
     float x = r.left + 16.f;
     float y = r.top;
 
-    ui_->DrawLabel(L"Audio Loopback",
+    bool debugMode = config_ ? config_->GetConfig().audio_debug : false;
+
+    ui_->DrawLabel(debugMode ? L"Audio Status (Debug Enabled)" : L"Audio Status",
                    D2D1::RectF(x, y + 14.f, r.right - 10.f, y + 34.f),
-                   tf_header_.Get(), Theme::TEXT);
+                   tf_header_.Get(), Theme::Text());
     ui_->DrawHSeparator(x, r.right - 16.f, y + 38.f);
 
-    std::wstring stateStr = L"Stopped";
-    std::wstring deviceStr = L"None";
-    std::wstring formatStr = L"No format detected";
-    std::wstring capturedStr = L"0 frames";
-    std::wstring droppedStr = L"0 frames";
-    std::wstring durationStr = L"00:00:00 (0% fill)";
-    bool capturing = false;
+    std::vector<std::pair<std::wstring, std::wstring>> rows;
 
-    if (core_engine_ && core_engine_->GetAudioEngine()) {
+    if (debugMode && core_engine_ && core_engine_->GetAudioEngine()) {
         auto ae = core_engine_->GetAudioEngine();
-        capturing = ae->IsCapturing();
-        
-        stateStr = capturing ? L"Capturing" : L"Stopped";
-        
-        auto stats = ae->GetStatistics();
-        if (stats) {
-            deviceStr = stats->GetDeviceName();
+        auto stats     = ae->GetStatistics();
+        auto pipeStats = ae->GetPipelineStatistics();
+        auto encStats  = ae->GetEncoderStatistics();
+
+        const auto& dm = core_engine_->GetDiagnosticsManager();
+        auto diagInfo  = dm.GetDiagnostics();
+
+        // 1. Captured Frames
+        uint64_t captured = stats ? stats->GetFramesCaptured() : 0;
+        uint64_t silent   = stats ? stats->GetSilentFrames() : 0;
+        wchar_t capBuf[64];
+        swprintf_s(capBuf, L"%llu frames (%llu silent)", captured, silent);
+        rows.push_back({L"Captured Frames", capBuf});
+
+        // 2. Dropped Frames
+        uint64_t dropped = stats ? stats->GetFramesDropped() : 0;
+        rows.push_back({L"Dropped Frames", std::to_wstring(dropped)});
+
+        // 3. Pipeline
+        std::string pStateName = audiostream::audio::processing::PipelineStateToString(ae->GetPipelineState());
+        wchar_t pipeBuf[64];
+        double procUs = pipeStats ? pipeStats->GetProcessingTimeUs() : 0.0;
+        swprintf_s(pipeBuf, L"%s (%.1f \u03BCs)", audiostream::utils::ToWideString(pStateName).c_str(), procUs);
+        rows.push_back({L"Pipeline", pipeBuf});
+
+        // 4. Encoder Queue
+        size_t encQ = ae->GetEncodedPacketQueue() ? ae->GetEncodedPacketQueue()->GetSize() : 0;
+        uint64_t pktsGen = encStats ? encStats->GetPacketsGenerated() : 0;
+        wchar_t encBuf[64];
+        swprintf_s(encBuf, L"%zu items (%llu pkts gen)", encQ, pktsGen);
+        rows.push_back({L"Encoder Queue", encBuf});
+
+        // 5. Opus Time
+        double encUs = encStats ? encStats->GetEncodeTimeUs() : 0.0;
+        wchar_t opusBuf[64];
+        swprintf_s(opusBuf, L"%.1f \u03BCs / frame", encUs);
+        rows.push_back({L"Opus Time", opusBuf});
+
+        // 6. Ring Buffer
+        size_t rbSize = ae->GetRingBuffer() ? ae->GetRingBuffer()->GetSize() : 0;
+        size_t rbCap  = ae->GetRingBuffer() ? ae->GetRingBuffer()->GetCapacity() : 0;
+        wchar_t rbBuf[64];
+        swprintf_s(rbBuf, L"%zu / %zu frames", rbSize, rbCap);
+        rows.push_back({L"Ring Buffer", rbBuf});
+
+        // 7. CPU Usage
+        wchar_t cpuBuf[32];
+        swprintf_s(cpuBuf, L"%.1f %%", diagInfo.cpu_usage_percent);
+        rows.push_back({L"CPU Usage", cpuBuf});
+
+        // 8. Memory Usage
+        double memMB = static_cast<double>(diagInfo.memory_usage_bytes) / (1024.0 * 1024.0);
+        wchar_t memBuf[32];
+        swprintf_s(memBuf, L"%.2f MB", memMB);
+        rows.push_back({L"Memory Usage", memBuf});
+    } else {
+        std::wstring deviceStr = L"Speakers (Default)";
+        std::wstring formatStr = L"48 kHz, 2 ch, 32-bit Float";
+        std::wstring codecStr  = L"Opus 192 kbps";
+        std::wstring stateStr  = L"Idle";
+        std::wstring healthStr = L"Healthy";
+
+        if (core_engine_ && core_engine_->GetAudioEngine()) {
+            auto ae = core_engine_->GetAudioEngine();
+            stateStr = ae->IsCapturing() ? L"Capturing" : L"Idle";
             
-            // Format frame stats
-            capturedStr = std::to_wstring(stats->GetFramesCaptured()) + L" frames";
-            if (stats->GetSilentFrames() > 0) {
-                capturedStr += L" (" + std::to_wstring(stats->GetSilentFrames()) + L" silent)";
+            auto stats = ae->GetStatistics();
+            if (stats && !stats->GetDeviceName().empty()) {
+                deviceStr = stats->GetDeviceName();
+            }
+
+            auto encStats = ae->GetEncoderStatistics();
+            if (encStats) {
+                codecStr = L"Opus " + std::to_wstring(encStats->GetCurrentBitrate() / 1000) + L" kbps";
             }
             
-            droppedStr = std::to_wstring(stats->GetFramesDropped()) + L" frames";
-            
-            // Format capture duration and buffer fill
-            double durationSecs = stats->GetCaptureDurationSeconds();
-            int totalSecs = static_cast<int>(durationSecs);
-            int hours = totalSecs / 3600;
-            int mins = (totalSecs % 3600) / 60;
-            int secs = totalSecs % 60;
-            wchar_t timeBuf[32];
-            swprintf_s(timeBuf, L"%02d:%02d:%02d", hours, mins, secs);
-            
-            wchar_t fillBuf[64];
-            swprintf_s(fillBuf, L"%.1f%% fill", stats->GetBufferFillPercentage());
-            
-            durationStr = std::wstring(timeBuf) + L" (" + fillBuf + L")";
+            auto fmt = ae->GetCaptureFormat();
+            if (fmt.sample_rate > 0) {
+                formatStr = fmt.GetFormatString();
+            }
         }
-        
-        auto fmt = ae->GetCaptureFormat();
-        if (fmt.sample_rate > 0) {
-            formatStr = fmt.GetFormatString();
-        }
+
+        rows = {
+            {L"Device",   deviceStr},
+            {L"Format",   formatStr},
+            {L"Codec",    codecStr},
+            {L"State",    stateStr},
+            {L"Pipeline", healthStr},
+        };
     }
 
-    ui_->DrawStatusBadge(D2D1::RectF(x, y + 46.f, x + 110.f, y + 68.f),
-                         stateStr,
-                         capturing);
+    float rowY = y + 44.f;
+    float rowHeight = debugMode ? 20.f : 24.f;
+    float labelWidth = debugMode ? 115.f : 70.f;
 
-    struct Row { std::wstring label; std::wstring value; };
-    Row rows[] = {
-        {L"Device",    deviceStr},
-        {L"Format",    formatStr},
-        {L"Captured",  capturedStr},
-        {L"Dropped",   droppedStr},
-        {L"Duration",  durationStr},
-    };
-    float rowY = y + 76.f;
-    for (auto& row : rows) {
-        ui_->DrawLabel(row.label,
-                       D2D1::RectF(x, rowY, x + 70.f, rowY + 20.f),
-                       tf_label_.Get(), Theme::TEXT_MUTED);
+    for (const auto& [label, value] : rows) {
+        ui_->DrawLabel(label,
+                       D2D1::RectF(x, rowY, x + labelWidth, rowY + 18.f),
+                       tf_label_.Get(), Theme::TextMuted());
                        
-        // Give the value column more width for device names and formats
-        ui_->DrawLabel(row.value,
-                       D2D1::RectF(x + 74.f, rowY, r.right - 10.f, rowY + 20.f),
-                       tf_label_.Get(), Theme::TEXT);
-        rowY += 24.f;
-    }
-}
-
-void MainWindow::DrawInfoCard(const D2D1_RECT_F& r) {
-    ui_->DrawCard(r, 8.f);
-
-    float x = r.left + 16.f;
-    float y = r.top;
-
-    ui_->DrawLabel(L"Server Configuration",
-                   D2D1::RectF(x, y + 14.f, r.right - 10.f, y + 34.f),
-                   tf_header_.Get(), Theme::TEXT);
-    ui_->DrawHSeparator(x, r.right - 16.f, y + 38.f);
-
-    std::string sName = config_ ? config_->GetConfig().server_name
-                                : std::string(core::DEFAULT_SERVER_NAME);
-
-    struct Row { std::wstring label; std::wstring value; };
-    Row rows[] = {
-        {L"Server Name",  utils::ToWideString(sName)},
-        {L"Version",      utils::ToWideString(audiostream::version::String())},
-        {L"Build Number", std::to_wstring(audiostream::version::BUILD_NUMBER)},
-        {L"Protocol",     utils::ToWideString(std::string(audiostream::version::PROTOCOL_NAME))
-                          + L" v" + std::to_wstring(audiostream::version::PROTOCOL_VERSION)},
-        {L"Encryption",   utils::ToWideString(std::string(audiostream::version::ENCRYPTION_ALGO))},
-        {L"Codec",        utils::ToWideString(std::string(audiostream::version::CODEC_NAME))
-                          + L" " + std::to_wstring(audiostream::version::CODEC_SAMPLE_RATE / 1000) + L"kHz"},
-    };
-
-    float rowY = y + 46.f;
-    for (auto& row : rows) {
-        ui_->DrawLabel(row.label,
-                       D2D1::RectF(x, rowY, x + 110.f, rowY + 20.f),
-                       tf_label_.Get(), Theme::TEXT_MUTED);
-        ui_->DrawLabel(row.value,
-                       D2D1::RectF(x + 114.f, rowY, r.right - 10.f, rowY + 20.f),
-                       tf_label_.Get(), Theme::TEXT);
-        rowY += 26.f;
+        ui_->DrawLabel(value,
+                       D2D1::RectF(x + labelWidth + 4.f, rowY, r.right - 10.f, rowY + 18.f),
+                       tf_label_.Get(), Theme::Text());
+        rowY += rowHeight;
     }
 }
 
 void MainWindow::DrawButton(const CustomButton& btn) {
     D2D1_COLOR_F fill;
     if (!btn.enabled) {
-        fill = Theme::ELEVATED;
+        fill = Theme::Elevated();
     } else if (btn.accent) {
         fill = (btn.state == ButtonState::Hover)   ? D2D1_COLOR_F{0.0f, 0.55f, 0.95f, 1.f}
              : (btn.state == ButtonState::Pressed)  ? D2D1_COLOR_F{0.0f, 0.35f, 0.70f, 1.f}
@@ -664,9 +708,9 @@ void MainWindow::DrawButton(const CustomButton& btn) {
     } else if (btn.danger && btn.state != ButtonState::Normal) {
         fill = (btn.state == ButtonState::Pressed) ? Theme::DANGER : Theme::CLOSE_HOVER;
     } else {
-        fill = (btn.state == ButtonState::Hover)   ? Theme::BTN_HOVER
-             : (btn.state == ButtonState::Pressed)  ? Theme::BTN_PRESS
-             :                                        Theme::BTN_NORMAL;
+        fill = (btn.state == ButtonState::Hover)   ? Theme::BtnHover()
+             : (btn.state == ButtonState::Pressed)  ? Theme::BtnPress()
+             :                                        Theme::BtnNormal();
     }
 
     bool isTitlebarBtn = (btn.rect.top == 0.f);
@@ -677,41 +721,47 @@ void MainWindow::DrawButton(const CustomButton& btn) {
         ui_->FillRoundedRect(btn.rect, radius, fill);
     }
     if (!isTitlebarBtn) {
-        D2D1_COLOR_F border = (btn.accent && btn.enabled) ? Theme::ACCENT : Theme::BORDER;
+        D2D1_COLOR_F border = (btn.accent && btn.enabled) ? Theme::ACCENT : Theme::Border();
         ui_->StrokeRoundedRect(btn.rect, radius, border, 1.f);
     }
 
-    D2D1_COLOR_F textColor = btn.enabled ? Theme::TEXT : Theme::TEXT_MUTED;
+    D2D1_COLOR_F textColor = btn.enabled ? Theme::Text() : Theme::TextMuted();
     ui_->DrawLabel(btn.label, btn.rect, tf_btn_.Get(), textColor,
                    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
 }
 
 void MainWindow::DrawLogSection(float W, float H) {
-    constexpr float LABEL_Y = 308.f;
-    // Accent mark left of label
-    ui_->FillRoundedRect(D2D1::RectF(20.f, LABEL_Y + 3.f, 22.5f, LABEL_Y + 17.f),
+    constexpr float PAD  = 16.f;
+    constexpr float TB_H = 44.f;
+
+    bool debugMode = config_ ? config_->GetConfig().audio_debug : false;
+    float CARD_H   = debugMode ? 245.f : 210.f;
+
+    float cardBotCards = TB_H + 12.f + CARD_H;
+    float labelY       = cardBotCards + 12.f;
+
+    // Accent mark left of label — positioned cleanly below top cards
+    ui_->FillRoundedRect(D2D1::RectF(PAD + 4.f, labelY + 2.f, PAD + 6.5f, labelY + 16.f),
                          1.f, Theme::ACCENT);
     ui_->DrawLabel(L"Diagnostics Console",
-                   D2D1::RectF(28.f, LABEL_Y, W - 20.f, LABEL_Y + 20.f),
-                   tf_header_.Get(), Theme::TEXT_MUTED);
+                   D2D1::RectF(PAD + 12.f, labelY, W - PAD, labelY + 18.f),
+                   tf_header_.Get(), Theme::TextMuted());
 
     // Draw the log container card
-    constexpr float PAD = 20.f;
-    constexpr float LOG_TOP = 330.f;
-    float cardBot = H - PAD - 28.f;
+    float logCardTop = labelY + 24.f;
+    float logCardBot = H - 28.f - 12.f;
 
-    D2D1_RECT_F cardRect = D2D1::RectF(PAD, LOG_TOP, W - PAD, cardBot);
+    D2D1_RECT_F cardRect = D2D1::RectF(PAD, logCardTop, W - PAD, logCardBot);
     ui_->DrawCard(cardRect, 8.f);
-    // Fill the inner area with #141414 matching the log window background
     ui_->FillRoundedRect(D2D1::RectF(cardRect.left + 1.f, cardRect.top + 1.f, cardRect.right - 1.f, cardRect.bottom - 1.f),
-                         7.f, Theme::TITLEBAR);
+                         7.f, Theme::Titlebar());
 }
 
 void MainWindow::DrawFooter(float W, float H) {
     constexpr float FH    = 28.f;
     float           footerY = H - FH;
-    ui_->FillRoundedRect(D2D1::RectF(0.f, footerY, W, H), 0.f, Theme::TITLEBAR);
-    ui_->DrawHSeparator(0.f, W, footerY, Theme::BORDER);
+    ui_->FillRoundedRect(D2D1::RectF(0.f, footerY, W, H), 0.f, Theme::Titlebar());
+    ui_->DrawHSeparator(0.f, W, footerY, Theme::Border());
 
     // Footer left label — sourced from version.h
     std::wstring footerLabel = utils::ToWideString(
@@ -719,11 +769,11 @@ void MainWindow::DrawFooter(float W, float H) {
     );
     ui_->DrawLabel(footerLabel,
                    D2D1::RectF(16.f, footerY, W / 2.f, H),
-                   tf_label_.Get(), Theme::TEXT_MUTED,
+                   tf_label_.Get(), Theme::TextMuted(),
                    DWRITE_TEXT_ALIGNMENT_LEADING,
                    DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
 
-    D2D1_COLOR_F sc = is_running_ ? Theme::SUCCESS : Theme::TEXT_MUTED;
+    D2D1_COLOR_F sc = is_running_ ? Theme::SUCCESS : Theme::TextMuted();
     ui_->DrawLabel(is_running_ ? L"\u25CF Streaming" : L"\u25CB Idle",
                    D2D1::RectF(W / 2.f, footerY, W - 16.f, H),
                    tf_label_.Get(), sc,
@@ -756,6 +806,16 @@ LRESULT MainWindow::WndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
         case WM_NCCALCSIZE:
             return 0;
 
+        // Freeze window size to exactly 780x560 (prevents border dragging & resizing)
+        case WM_GETMINMAXINFO: {
+            MINMAXINFO* mmi = reinterpret_cast<MINMAXINFO*>(lParam);
+            mmi->ptMinTrackSize.x = 780;
+            mmi->ptMinTrackSize.y = 560;
+            mmi->ptMaxTrackSize.x = 780;
+            mmi->ptMaxTrackSize.y = 560;
+            return 0;
+        }
+
         // Block double-click maximize / fullscreen
         case WM_NCLBUTTONDBLCLK:
             return 0;
@@ -771,22 +831,6 @@ LRESULT MainWindow::WndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
 
             // ── Drag zone ─────────────────────────────────────────────────────
             if (HitTest(rect_titlebar_, pt)) return HTCAPTION;
-
-            // ── Resize borders ────────────────────────────────────────────────
-            RECT wr; GetClientRect(hwnd, &wr);
-            constexpr int B = 5;
-            if (pt.y < B) {
-                if (pt.x < B)            return HTTOPLEFT;
-                if (pt.x > wr.right - B) return HTTOPRIGHT;
-                return HTTOP;
-            }
-            if (pt.y > wr.bottom - B) {
-                if (pt.x < B)            return HTBOTTOMLEFT;
-                if (pt.x > wr.right - B) return HTBOTTOMRIGHT;
-                return HTBOTTOM;
-            }
-            if (pt.x < B)            return HTLEFT;
-            if (pt.x > wr.right - B) return HTRIGHT;
 
             return HTCLIENT;
         }
@@ -986,16 +1030,23 @@ void MainWindow::RegisterActions() {
     reg.Register(ButtonId::Start, [this] {
         bool started = true;
         if (core_engine_) started = core_engine_->Start();
+        if (started && core_engine_ && core_engine_->GetAudioEngine()) {
+            started = core_engine_->GetAudioEngine()->StartCapture();
+        }
+
         if (started) {
             is_running_        = true;
+            session_start_time_ = std::chrono::steady_clock::now();
             btn_start_.enabled = false;
             btn_start_.accent  = false;
             btn_stop_.enabled  = true;
             btn_start_.state   = ButtonState::Normal;
             btn_stop_.state    = ButtonState::Normal;
-            std::string msg = "Streaming session started.";
+            std::string msg = "AudioStream Server & UDP network streaming pipeline started.";
             if (logger_) logger_->Info(msg);
             AppendLog("[INFO]  " + msg);
+        } else {
+            AppendLog("[ERROR] Failed to start AudioStream Server & streaming pipeline.");
         }
         SetupLayout();
         Render();
@@ -1003,14 +1054,20 @@ void MainWindow::RegisterActions() {
 
     // ── Stop streaming ────────────────────────────────────────────────────────
     reg.Register(ButtonId::Stop, [this] {
-        if (core_engine_) core_engine_->Stop();
+        if (core_engine_) {
+            if (core_engine_->GetAudioEngine()) {
+                core_engine_->GetAudioEngine()->StopCapture();
+            }
+            core_engine_->Stop();
+        }
         is_running_        = false;
+        session_start_time_ = {};
         btn_start_.enabled = true;
         btn_start_.accent  = true;
         btn_stop_.enabled  = false;
         btn_start_.state   = ButtonState::Normal;
         btn_stop_.state    = ButtonState::Normal;
-        std::string msg = "Streaming session stopped.";
+        std::string msg = "AudioStream Server & streaming pipeline stopped.";
         if (logger_) logger_->Info(msg);
         AppendLog("[INFO]  " + msg);
         SetupLayout();
@@ -1019,9 +1076,13 @@ void MainWindow::RegisterActions() {
 
     // ── Settings ──────────────────────────────────────────────────────────────
     reg.Register(ButtonId::Settings, [this] {
-        std::string msg = "Settings panel (placeholder — Phase 3).";
-        if (logger_) logger_->Info(msg);
-        AppendLog("[DEBUG] " + msg);
+        AppendLog("[INFO]  Opening Settings Dialog...");
+        bool saved = SettingsDialog::Show(hwnd_, config_, core_engine_, logger_);
+        if (saved) {
+            AppendLog("[INFO]  Settings updated and applied successfully.");
+            SetupLayout();
+            Render();
+        }
     });
 
     // ── Start Capture ─────────────────────────────────────────────────────────
