@@ -147,6 +147,16 @@ AudioStream Server/
 
 ---
 
+## Mobile Client App (Required)
+
+AudioStream Server requires the companion **AudioStream Mobile Client App** installed on your Android phone, tablet, or receiver device to connect to the server and play real-time audio streams over Wi-Fi / LAN.
+
+Make sure to install and set up the mobile client app on your target receiver device:
+
+👉 <a href="https://github.com/YourUsername/AudioStreamClient" target="_blank">Download AudioStream Mobile Client App From Github</a>
+
+---
+
 ## License
 
 This project is licensed under the **GPL-3.0 License**. See `LICENSE` for details.
