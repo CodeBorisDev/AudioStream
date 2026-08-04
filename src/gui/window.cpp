@@ -58,11 +58,25 @@ MainWindow::~MainWindow() {
 // Window creation
 // ─────────────────────────────────────────────────────────────────────────────
 bool MainWindow::Create(std::wstring_view title, int width, int height) {
+    HINSTANCE hInst = GetModuleHandle(nullptr);
+
+    HICON hIconBig = static_cast<HICON>(LoadImageW(hInst, MAKEINTRESOURCEW(1), IMAGE_ICON, 32, 32, LR_DEFAULTCOLOR));
+    if (!hIconBig) {
+        hIconBig = static_cast<HICON>(LoadImageW(hInst, L"IDI_ICON1", IMAGE_ICON, 32, 32, LR_DEFAULTCOLOR));
+    }
+
+    HICON hIconSmall = static_cast<HICON>(LoadImageW(hInst, MAKEINTRESOURCEW(1), IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR));
+    if (!hIconSmall) {
+        hIconSmall = static_cast<HICON>(LoadImageW(hInst, L"IDI_ICON1", IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR));
+    }
+
     WNDCLASSEXW wc{};
     wc.cbSize        = sizeof(WNDCLASSEXW);
     wc.style         = CS_HREDRAW | CS_VREDRAW;
     wc.lpfnWndProc   = WndProcStatic;
-    wc.hInstance     = GetModuleHandle(nullptr);
+    wc.hInstance     = hInst;
+    wc.hIcon         = hIconBig;
+    wc.hIconSm       = hIconSmall;
     wc.hCursor       = LoadCursor(nullptr, IDC_ARROW);
     wc.hbrBackground = nullptr;
     wc.lpszClassName = L"AudioStreamServerWindowClass";
@@ -90,6 +104,9 @@ bool MainWindow::Create(std::wstring_view title, int width, int height) {
         if (logger_) logger_->Error("Failed to create window.");
         return false;
     }
+
+    if (hIconBig)   SendMessageW(hwnd_, WM_SETICON, ICON_BIG,   reinterpret_cast<LPARAM>(hIconBig));
+    if (hIconSmall) SendMessageW(hwnd_, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(hIconSmall));
 
     // Force Windows 11 DWM Round Corners
     #ifndef DWMWA_WINDOW_CORNER_PREFERENCE

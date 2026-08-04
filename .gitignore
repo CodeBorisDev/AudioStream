@@ -3,6 +3,7 @@ build/
 bin/
 lib/
 out/
+installer/
 
 # IDEs and Editors
 .vs/

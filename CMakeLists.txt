@@ -136,11 +136,23 @@ target_include_directories(app PUBLIC include)
 target_link_libraries(app PUBLIC gui config platform logger utils core)
 
 # Main Executable
-add_executable(AudioStreamServer src/app/main.cpp)
+add_executable(AudioStreamServer
+        src/app/main.cpp
+        resources/version.rc
+        resources/icons/icon.rc
+)
 target_link_libraries(AudioStreamServer PRIVATE app)
 
 # Subdirectories for testing
 if(BUILD_TESTING)
     enable_testing()
     add_subdirectory(tests)
+endif()
+
+if(MINGW)
+    target_link_options(AudioStreamServer PRIVATE
+            -static
+            -static-libgcc
+            -static-libstdc++
+    )
 endif()

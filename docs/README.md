@@ -1,110 +1,152 @@
 # AudioStream Server
 
-A modern C++20 Windows desktop application designed to capture Windows system audio via WASAPI Loopback, encode it using the Opus codec, encrypt packets, and stream them over UDP to Android client devices.
+[![C++20](https://img.shields.io/badge/C%2B%2B-20-blue.svg)](https://isocpp.org/)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D6.svg)](https://microsoft.com/windows)
+[![Audio Backend](https://img.shields.io/badge/Backend-WASAPI%20Loopback-00A4EF.svg)](https://learn.microsoft.com/en-us/windows/win32/coreaudio/wasapi)
+[![Codec](https://img.shields.io/badge/Codec-Opus%201.4%2B-orange.svg)](https://opus-codec.org/)
+[![GUI Framework](https://img.shields.io/badge/GUI-Direct2D%20%2F%20DirectWrite-0078D7.svg)](https://learn.microsoft.com/en-us/windows/win32/direct2d/direct2d-portal)
+[![License](https://img.shields.io/badge/License-GPL--3.0-green.svg)](LICENSE)
+
+AudioStream Server is a high-performance, low-latency Windows desktop application engineered to capture system audio using WASAPI Loopback, compress it in real time via the Opus codec, and transmit binary UDP audio streams to client receiver devices (such as Android smartphones, tablets, or network players) over a Local Area Network (LAN).
+
+The application is written in C++20 and features a hardware-accelerated Direct2D / DirectWrite graphical interface with real-time diagnostic telemetry, session stats, and customizable themes.
 
 ---
 
-## Directory Structure & Module Responsibilities
+## Overview & Architecture
 
-The project is structured modularly to separate public interfaces from implementation details and maintain clean architectural boundaries.
+AudioStream Server captures playing system audio from your default playback device without requiring third-party virtual audio cables or kernel drivers.
+
+```
+┌───────────────────────────────┐
+│     Windows Audio Output      │  System Audio (Games, Spotify, Media, Apps)
+└───────────────┬───────────────┘
+                │
+                ▼  WASAPI Loopback Capture (Shared Mode PCM)
+┌───────────────────────────────┐
+│     Audio Processing Engine   │  Lock-free Ring Buffer & Processing Pipeline
+└───────────────┬───────────────┘
+                │
+                ▼  Opus Encoder Worker
+┌───────────────────────────────┐
+│     Opus Compression DSP      │  PCM -> Low-Latency Opus Packets
+└───────────────┬───────────────┘
+                │
+                ▼  UDP Transport Layer
+┌───────────────────────────────┐
+│       UDP Network Server      │  Streams binary UDP audio packets over LAN
+└───────────────┬───────────────┘
+                │
+                ▼  Wi-Fi / Ethernet Network
+┌───────────────────────────────┐
+│   Android / Receiver Client   │  Real-time client playback
+└───────────────────────────────┘
+```
+
+### How It Works
+
+1. **WASAPI Loopback Capture**: Captures uncompressed floating-point PCM audio directly from the active Windows render endpoint.
+2. **Buffer Pipeline**: Pushes PCM frames into a lock-free ring buffer, maintaining sub-millisecond audio queue stability without thread blocking.
+3. **Opus Encoding**: Compresses PCM audio into compact Opus frames with configurable bitrates (32–512 kbps) and microsecond-level encode latency.
+4. **UDP Transport**: Formats encoded frames with sequence headers and timestamps, transmitting non-blocking UDP datagrams to connected network receivers.
+5. **Direct2D Desktop Interface**: Provides single-click operation (`Start Server`) to launch capture, pipeline, encoding, and UDP transport concurrently.
+
+---
+
+## Key Features
+
+- **Low Latency Pipeline**: Processing pipeline designed for minimal end-to-end latency.
+- **Native WASAPI Capture**: Hooks system output directly; compatible with all applications out of the box.
+- **Configurable Opus Codec**: Supports variable and constant bitrates from 32 kbps to 512 kbps at 48 kHz.
+- **Direct2D Interface**: Hardware-accelerated desktop window with dark and light themes, clean typography, and fixed window bounds.
+- **Live Pipeline Telemetry**: Optional developer debug statistics card displaying:
+  - Captured frames and silent frame counters
+  - Frame drop statistics
+  - Processing and encoding latency ($\mu\text{s}$)
+  - Encoder queue size and total generated packets
+  - Ring buffer capacity and utilization
+  - Live CPU percentage and memory footprint
+- **Configuration Management**: Persistent JSON settings for network ports, bitrates, audio devices, autostart policies, and logging levels.
+- **Streaming Session Timer**: Live uptime counter tracking current streaming session duration.
+
+---
+
+## Installation & Setup
+
+### 1. Windows Installer (`AudioStreamServer-Setup.exe`)
+
+For standard installation on Windows 10/11:
+
+1. Download `AudioStreamServer-Setup.exe` from the GitHub Releases page.
+2. Run the setup wizard and follow the prompts to choose your destination directory.
+3. Optionally select **Create Desktop Shortcut** or **Launch on Windows Startup**.
+4. Click **Install** to complete setup, then open AudioStream Server from your Start Menu or Desktop.
+
+### 2. Standalone Package (Portable)
+
+To run AudioStream Server without installation or registry modification:
+
+1. Download `AudioStreamServer-Portable.zip`.
+2. Extract the contents to your preferred folder.
+3. Launch `AudioStreamServer.exe` directly.
+
+### 3. Building from Source
+
+#### Requirements
+- Windows 10 or 11 (64-bit)
+- C++20 compliant compiler (MinGW-w64 GCC 11+ or Visual Studio 2022)
+- CMake 3.20+
+
+#### Compilation
+```bash
+git clone https://github.com/YourUsername/AudioStreamServer.git
+cd AudioStreamServer
+
+cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release -j 8
+```
+
+The executable will be located in `build/bin/AudioStreamServer.exe`.
+
+---
+
+## Quick Start Guide
+
+1. Open `AudioStreamServer.exe`.
+2. Click **Start** to initiate audio capture and the UDP server (status indicator will switch to `Running`).
+3. Note your IP address and port displayed on the **System Status** card (e.g., `192.168.1.101:5000`).
+4. Enter the IP address and port into your receiver application on your client device.
+5. Access **Settings** to adjust audio input device, bitrate, theme, or enable **Audio & Pipeline Debug Info**.
+
+---
+
+## Project Structure
 
 ```
 AudioStream Server/
-│
-├── CMakeLists.txt              # Top-level CMake configuration
-├── README.md                   # Project overview & structure definitions
-├── LICENSE                     # Project license details (GPL-3.0)
-├── .gitignore                  # Git ignore rules for builds/temp files
-│
-├── include/                    # Public headers (Header-only interfaces & API contracts)
-│   ├── app/                    # Application main interface and state machine
-│   ├── audio/                  # Audio capture & WASAPI loopback interface
-│   ├── codec/                  # Opus encoder and audio compression wrappers
-│   ├── network/                # UDP socket, packetization, and stream transport
-│   ├── discovery/              # Network device discovery (SSDP/Multicast DNS)
-│   ├── security/               # Packet encryption (AES/ChaCha20) and key exchange
-│   ├── config/                 # Application configuration settings structure
-│   ├── logger/                 # Asynchronous thread-safe logging interface
-│   ├── gui/                    # Graphical user interface controller and views
-│   ├── utils/                  # Common helpers, custom types, and algorithms
-│   └── platform/               # Windows specific abstractions and OS integrations
-│
-├── src/                        # Implementation files (.cpp & private headers)
-│   ├── app/                    # Main entry point (`main.cpp`) and loop management
-│   ├── audio/                  # WASAPI loopback capturing implementation details
-│   ├── codec/                  # Opus encoding logic and buffer management
-│   ├── network/                # UDP transmission, retry-logic, and congestion control
-│   ├── discovery/              # Multicast sockets and discovery response beacons
-│   ├── security/               # Encryption algorithm implementations
-│   ├── config/                 # Config persistence (JSON/INI parser implementations)
-│   ├── logger/                 # Log file writers, stdout output streams
-│   ├── gui/                    # Win32/Qt/wxWidgets system windowing implementation
-│   ├── utils/                  # Utility functions implementations
-│   └── platform/               # Windows API interactions (Registry, COM, permissions)
-│
-├── third_party/                # External dependencies (Opus, OpenSSL/mbedtls, etc.)
-│
-├── resources/                  # Frontend assets for GUI and execution
-│   ├── icons/                  # Application taskbar and window icons
-│   ├── images/                 # GUI visual assets
-│   ├── fonts/                  # UI custom typography
-│   └── styles/                 # Theme styling (QSS/CSS, layout config files)
-│
-├── config/                     # Configuration files (default.json, settings.ini)
-│
-├── tests/                      # Unit and integration test suites (GTest/Catch2)
-│
-├── docs/                       # Comprehensive documentation
-│   ├── architecture/           # System design decisions, diagrams, and thread model
-│   ├── diagrams/               # Architectural visuals (UML, flowchart, sequence)
-│   ├── protocol/               # UDP binary stream protocol specifications
-│   └── api/                    # API references for modular integration
-│
-├── scripts/                    # Automation scripts (packaging, code formatting, CI)
-├── tools/                      # Debugging utilities (audio loopback validation)
-└── build/                      # Build output and caching (ignored by git)
+├── include/                  # Public interfaces and API headers
+│   ├── app/                  # Application state control
+│   ├── audio/                # WASAPI capture, device manager, ring buffer
+│   ├── codec/                # Opus encoder wrapper
+│   ├── config/               # Configuration manager and data structures
+│   ├── core/                 # Engine interface and diagnostics
+│   ├── gui/                  # Direct2D window, renderer, and dialogs
+│   ├── logger/               # Thread-safe logging subsystem
+│   └── network/              # UDP sockets and streaming management
+├── src/                      # Source implementations (.cpp)
+│   ├── app/                  # Application entry point (main.cpp)
+│   ├── audio/                # WASAPI loopback implementation
+│   ├── config/               # JSON config persistence
+│   ├── core/                 # Core engine implementation
+│   ├── gui/                  # Direct2D window and Win32 message handling
+│   └── network/              # UDP transport and packetization
+├── docs/                     # Documentation resources
+├── CMakeLists.txt            # Root build configuration
+└── README.md                 # Primary documentation
 ```
-
-### Module Descriptions
-
-#### 1. `app` (Application Control)
-- **Responsibility:** Orchestrates application lifecycle, parses CLI parameters, initializes other modules, handles service state machines, and manages shutdown sequences.
-
-#### 2. `audio` (Audio Capture)
-- **Responsibility:** Captures system audio from the active default playback device using WASAPI Loopback. Handles COM initialization, format negotiations (resampling to 48kHz, stereo/mono, 16-bit PCM), and streaming audio buffers asynchronously.
-
-#### 3. `codec` (Audio Compression)
-- **Responsibility:** Wraps the Opus codec. Compresses raw PCM input buffers into high-fidelity, low-latency Opus frames, managing packet sizes, bitrates, and encoding parameters.
-
-#### 4. `network` (UDP Transport)
-- **Responsibility:** Manages UDP socket communication, custom low-latency reliability protocols, audio packet sequencing, frame buffering, and connection state with the Android clients.
-
-#### 5. `discovery` (Device Discovery)
-- **Responsibility:** Responds to UDP multicast/broadcast discovery requests sent by Android client apps, allowing client auto-detection of the streaming server on the local network (LAN).
-
-#### 6. `security` (Encryption & Authentication)
-- **Responsibility:** Encrypts outgoing audio frames and controls handshake authentication, ensuring audio streams remain private and secure over Wi-Fi.
-
-#### 7. `config` (Configuration Manager)
-- **Responsibility:** Loads, stores, and validates system and user configurations (port bindings, bitrates, audio devices, encryption keys) from local file formats (e.g., JSON/INI).
-
-#### 8. `logger` (Diagnostics Log)
-- **Responsibility:** Thread-safe asynchronous logging utility supporting file and console outputs with varying levels (`DEBUG`, `INFO`, `WARN`, `ERROR`).
-
-#### 9. `gui` (User Interface)
-- **Responsibility:** Manages the system tray icon, configuration dashboards, status indicators, and user controls. Communicates changes to the back-end via event queues or callbacks.
-
-#### 10. `utils` (Utilities)
-- **Responsibility:** Independent, reusable helper functions such as string formatting, network byte-order conversions, ring buffers, and concurrency wrappers.
-
-#### 11. `platform` (OS Abstraction)
-- **Responsibility:** Handles Windows-specific functions (e.g., COM lifecycle, Windows Registry manipulation for auto-start, system sleep prevention policies).
 
 ---
 
-## Getting Started
+## License
 
-### Prerequisites
-- Windows 10/11
-- Visual Studio 2022 / Build Tools supporting **C++20**
-- **CMake** (version 3.20 or newer)
+This project is licensed under the **GPL-3.0 License**. See `LICENSE` for details.
