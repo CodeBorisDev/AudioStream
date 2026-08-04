@@ -77,7 +77,7 @@ AudioStream Server captures playing system audio from your default playback devi
 
 For standard installation on Windows 10/11:
 
-1. Download `AudioStreamServer-Setup.exe` from the GitHub Releases page.
+1. Download `AudioStreamServer-Setup.exe` from the GitHub <a href="https://github.com/CodeBorisDev/AudioStream/releases">Release</a><br> page.
 2. Run the setup wizard and follow the prompts to choose your destination directory.
 3. Optionally select **Create Desktop Shortcut** or **Launch on Windows Startup**.
 4. Click **Install** to complete setup, then open AudioStream Server from your Start Menu or Desktop.
@@ -86,7 +86,7 @@ For standard installation on Windows 10/11:
 
 To run AudioStream Server without installation or registry modification:
 
-1. Download `AudioStreamServer-Portable.zip`.
+1. Download `AudioStreamServer-Portable.zip` from the GitHub <a href="https://github.com/CodeBorisDev/AudioStream/releases">Release</a><br> page..
 2. Extract the contents to your preferred folder.
 3. Launch `AudioStreamServer.exe` directly.
 
