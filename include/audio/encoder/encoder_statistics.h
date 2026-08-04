@@ -21,8 +21,10 @@ public:
     void SetEncodeTimeUs(double microseconds);
     void SetCurrentBitrate(int bitrate);
     void SetQueueMetrics(size_t currentSize, size_t capacity);
+    void UpdateRates(double elapsedSecs);
 
     // Getters
+    double   GetFps() const;
     uint64_t GetFramesEncoded() const;
     uint64_t GetFramesFailed() const;
     uint64_t GetPacketsGenerated() const;
@@ -41,6 +43,8 @@ private:
     std::atomic<int>      current_bitrate_{192000};
     std::atomic<size_t>   queue_size_{0};
     std::atomic<size_t>   queue_capacity_{0};
+    std::atomic<double>   fps_{0.0};
+    uint64_t              last_frames_{0};
 };
 
 } // namespace audiostream::audio::encoder

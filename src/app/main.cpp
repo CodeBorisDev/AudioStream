@@ -14,7 +14,18 @@
 #include <memory>
 #include <iostream>
 
+#ifdef _WIN32
+#include <windows.h>
+#include <timeapi.h>
+#ifdef _MSC_VER
+#pragma comment(lib, "winmm.lib")
+#endif
+#endif
+
 int main() {
+#ifdef _WIN32
+    timeBeginPeriod(1); // Set Windows OS timer resolution to 1.0ms for sub-millisecond UDP packet pacing
+#endif
     try {
         // ── 1. Logger ─────────────────────────────────────────────────────────
         auto logger = std::make_shared<audiostream::logger::Logger>();

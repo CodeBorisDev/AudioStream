@@ -44,6 +44,16 @@ bool PacketSender::SendNextPacket(std::shared_ptr<audio::encoder::PacketQueue> p
             hdr.session_id = client.session_id; // Set target client session ID
             if (socket_->SendTo(client.ip, client.port, wireData.data(), wireData.size())) {
                 dispatched = true;
+
+                auto now = std::chrono::steady_clock::now();
+                if (last_send_time_.time_since_epoch().count() > 0) {
+                    double deltaMs = std::chrono::duration<double, std::milli>(now - last_send_time_).count();
+                    if (deltaMs > 30.0 && logger_) {
+                        logger_->Warn("[Packet Sender] INTER-PACKET SEND SPIKE: " + std::to_string(deltaMs) + " ms!");
+                    }
+                }
+                last_send_time_ = now;
+
                 if (stats_) {
                     stats_->IncrementPacketsSent();
                     stats_->IncrementBytesSent(wireData.size());

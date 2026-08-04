@@ -57,8 +57,20 @@ void CaptureStatistics::SetDeviceName(const std::wstring& name) {
     device_name_ = name;
 }
 
+void CaptureStatistics::UpdateRates(double elapsedSecs) {
+    if (elapsedSecs <= 0.0) return;
+    uint64_t currentFrames = frames_captured_.load(std::memory_order_relaxed);
+    double fps = static_cast<double>(currentFrames - last_frames_) / elapsedSecs;
+    fps_.store(fps, std::memory_order_relaxed);
+    last_frames_ = currentFrames;
+}
+
 bool CaptureStatistics::IsCapturing() const {
     return is_capturing_.load(std::memory_order_relaxed);
+}
+
+double CaptureStatistics::GetFps() const {
+    return fps_.load(std::memory_order_relaxed);
 }
 
 uint64_t CaptureStatistics::GetFramesCaptured() const {

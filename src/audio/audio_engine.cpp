@@ -95,7 +95,7 @@ bool AudioEngine::StartCapture() {
 
     // 3. Initialize and start Opus Encoder Worker
     if (encoder_worker_ && pipeline_) {
-        core::EncoderConfig encConfig{192000, 20, 10, true}; // Default 192kbps Opus Audio
+        core::EncoderConfig encConfig{192000, 10, 10, true}; // Default 192kbps 10ms Opus Audio frame
         encoder_worker_->Initialize(format, encConfig);
         if (!encoder_worker_->Start(pipeline_->GetOutputQueue())) {
             if (logger_) logger_->Error("[AudioEngine] Failed to start EncoderWorker thread.");

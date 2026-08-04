@@ -25,6 +25,7 @@ private:
     std::shared_ptr<UdpSocket>         socket_;
     std::shared_ptr<ClientManager>     client_manager_;
     std::shared_ptr<NetworkStatistics> stats_;
+    std::chrono::steady_clock::time_point last_send_time_;
 };
 
 } // namespace audiostream::network

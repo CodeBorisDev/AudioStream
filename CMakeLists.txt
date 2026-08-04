@@ -77,7 +77,7 @@ add_library(audio STATIC
 target_include_directories(audio PUBLIC include)
 target_link_libraries(audio PUBLIC logger utils)
 if(WIN32)
-    target_link_libraries(audio PUBLIC ole32 oleaut32 uuid ws2_32 iphlpapi)
+    target_link_libraries(audio PUBLIC ole32 oleaut32 uuid ws2_32 iphlpapi winmm)
 endif()
 
 # 2. Core (STATIC) — application lifecycle, state, diagnostics, timing

@@ -588,63 +588,54 @@ void MainWindow::DrawAudioCard(const D2D1_RECT_F& r) {
 
     std::vector<std::pair<std::wstring, std::wstring>> rows;
 
-    if (debugMode && core_engine_ && core_engine_->GetAudioEngine()) {
+    if (core_engine_ && core_engine_->GetAudioEngine()) {
         auto ae = core_engine_->GetAudioEngine();
         auto stats     = ae->GetStatistics();
         auto pipeStats = ae->GetPipelineStatistics();
         auto encStats  = ae->GetEncoderStatistics();
+        auto netStats  = ae->GetNetworkStatistics();
 
-        const auto& dm = core_engine_->GetDiagnosticsManager();
-        auto diagInfo  = dm.GetDiagnostics();
+        static auto lastFpsCalcTime = std::chrono::steady_clock::now();
+        auto now = std::chrono::steady_clock::now();
+        std::chrono::duration<double> elapsed = now - lastFpsCalcTime;
+        if (elapsed.count() >= 1.0) {
+            if (stats) stats->UpdateRates(elapsed.count());
+            if (pipeStats) pipeStats->UpdateRates(elapsed.count());
+            if (encStats) encStats->UpdateRates(elapsed.count());
+            lastFpsCalcTime = now;
+        }
 
-        // 1. Captured Frames
-        uint64_t captured = stats ? stats->GetFramesCaptured() : 0;
-        uint64_t silent   = stats ? stats->GetSilentFrames() : 0;
-        wchar_t capBuf[64];
-        swprintf_s(capBuf, L"%llu frames (%llu silent)", captured, silent);
-        rows.push_back({L"Captured Frames", capBuf});
+        double capFps  = stats ? stats->GetFps() : 0.0;
+        double pipeFps = pipeStats ? pipeStats->GetFps() : 0.0;
+        double encFps  = encStats ? encStats->GetFps() : 0.0;
+        double sendFps = netStats ? netStats->GetPacketRatePps() : 0.0;
 
-        // 2. Dropped Frames
-        uint64_t dropped = stats ? stats->GetFramesDropped() : 0;
-        rows.push_back({L"Dropped Frames", std::to_wstring(dropped)});
+        wchar_t fpsBuf[64];
+        swprintf_s(fpsBuf, L"%.2f fps", capFps);
+        rows.push_back({L"Capture FPS", fpsBuf});
 
-        // 3. Pipeline
-        std::string pStateName = audiostream::audio::processing::PipelineStateToString(ae->GetPipelineState());
-        wchar_t pipeBuf[64];
-        double procUs = pipeStats ? pipeStats->GetProcessingTimeUs() : 0.0;
-        swprintf_s(pipeBuf, L"%s (%.1f \u03BCs)", audiostream::utils::ToWideString(pStateName).c_str(), procUs);
-        rows.push_back({L"Pipeline", pipeBuf});
+        swprintf_s(fpsBuf, L"%.2f fps", pipeFps);
+        rows.push_back({L"Pipeline FPS", fpsBuf});
 
-        // 4. Encoder Queue
-        size_t encQ = ae->GetEncodedPacketQueue() ? ae->GetEncodedPacketQueue()->GetSize() : 0;
-        uint64_t pktsGen = encStats ? encStats->GetPacketsGenerated() : 0;
-        wchar_t encBuf[64];
-        swprintf_s(encBuf, L"%zu items (%llu pkts gen)", encQ, pktsGen);
-        rows.push_back({L"Encoder Queue", encBuf});
+        swprintf_s(fpsBuf, L"%.2f fps", encFps);
+        rows.push_back({L"Encoder FPS", fpsBuf});
 
-        // 5. Opus Time
-        double encUs = encStats ? encStats->GetEncodeTimeUs() : 0.0;
-        wchar_t opusBuf[64];
-        swprintf_s(opusBuf, L"%.1f \u03BCs / frame", encUs);
-        rows.push_back({L"Opus Time", opusBuf});
+        swprintf_s(fpsBuf, L"%.2f pps", sendFps);
+        rows.push_back({L"Sender FPS", fpsBuf});
 
-        // 6. Ring Buffer
-        size_t rbSize = ae->GetRingBuffer() ? ae->GetRingBuffer()->GetSize() : 0;
-        size_t rbCap  = ae->GetRingBuffer() ? ae->GetRingBuffer()->GetCapacity() : 0;
-        wchar_t rbBuf[64];
-        swprintf_s(rbBuf, L"%zu / %zu frames", rbSize, rbCap);
-        rows.push_back({L"Ring Buffer", rbBuf});
+        if (debugMode) {
+            uint64_t captured = stats ? stats->GetFramesCaptured() : 0;
+            uint64_t silent   = stats ? stats->GetSilentFrames() : 0;
+            wchar_t capBuf[64];
+            swprintf_s(capBuf, L"%llu frames (%llu silent)", captured, silent);
+            rows.push_back({L"Captured Frames", capBuf});
 
-        // 7. CPU Usage
-        wchar_t cpuBuf[32];
-        swprintf_s(cpuBuf, L"%.1f %%", diagInfo.cpu_usage_percent);
-        rows.push_back({L"CPU Usage", cpuBuf});
-
-        // 8. Memory Usage
-        double memMB = static_cast<double>(diagInfo.memory_usage_bytes) / (1024.0 * 1024.0);
-        wchar_t memBuf[32];
-        swprintf_s(memBuf, L"%.2f MB", memMB);
-        rows.push_back({L"Memory Usage", memBuf});
+            size_t rbSize = ae->GetRingBuffer() ? ae->GetRingBuffer()->GetSize() : 0;
+            size_t rbCap  = ae->GetRingBuffer() ? ae->GetRingBuffer()->GetCapacity() : 0;
+            wchar_t rbBuf[64];
+            swprintf_s(rbBuf, L"%zu / %zu frames", rbSize, rbCap);
+            rows.push_back({L"Ring Buffer", rbBuf});
+        }
     } else {
         std::wstring deviceStr = L"Speakers (Default)";
         std::wstring formatStr = L"48 kHz, 2 ch, 32-bit Float";

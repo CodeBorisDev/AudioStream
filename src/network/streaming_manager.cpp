@@ -114,7 +114,7 @@ uint16_t StreamingManager::GetPort() const {
 void StreamingManager::SenderThreadLoop(std::shared_ptr<audio::encoder::PacketQueue> packetQueue) {
     while (running_.load(std::memory_order_relaxed)) {
         if (!packet_sender_->SendNextPacket(packetQueue)) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            std::this_thread::yield();
         }
     }
 }
@@ -186,6 +186,21 @@ void StreamingManager::HandleIncomingPacket(const std::string& senderIp, uint16_
             std::string devName(payload.begin(), payload.end());
             uint32_t sessionId = hdr.session_id > 0 ? hdr.session_id : 1001;
             client_manager_->AddOrUpdateClient(senderIp, senderPort, sessionId, devName);
+
+            // Respond with ServerInfo ACK
+            protocol::PacketHeader responseHdr;
+            responseHdr.magic        = protocol::STREAM_MAGIC;
+            responseHdr.version      = protocol::STREAM_VERSION;
+            responseHdr.type         = protocol::PacketType::ServerInfo;
+            responseHdr.sequence     = 0;
+            responseHdr.timestamp    = hdr.timestamp;
+
+            std::string serverName = "AudioStream Server";
+            std::vector<uint8_t> namePayload(serverName.begin(), serverName.end());
+            responseHdr.payload_size = static_cast<uint16_t>(namePayload.size());
+
+            auto wireResp = protocol::PacketSerializer::Serialize(responseHdr, namePayload);
+            socket_->SendTo(senderIp, senderPort, wireResp.data(), wireResp.size());
             break;
         }
 

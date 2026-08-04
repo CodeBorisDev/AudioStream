@@ -152,8 +152,8 @@ void EncoderWorker::WorkerThreadLoop(std::shared_ptr<processing::AudioFrameQueue
                 if (stats_) stats_->IncrementFramesFailed();
             }
         } else {
-            // Yield CPU if no PCM frames are available in queue
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            // Yield thread execution without adding artificial 1ms delay
+            std::this_thread::yield();
         }
     }
 }

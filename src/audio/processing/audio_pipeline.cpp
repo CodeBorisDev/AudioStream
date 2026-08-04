@@ -103,11 +103,11 @@ void AudioPipeline::PipelineThreadLoop(std::shared_ptr<RingBuffer> inputRingBuff
 
     while (running_.load(std::memory_order_relaxed)) {
         if (inputRingBuffer->Pop(frame)) {
-            // Process frame through AudioProcessor
+            // Process frame through AudioProcessor immediately
             processor_->ProcessFrame(frame);
         } else {
-            // Yield CPU if no frames are available in input RingBuffer
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            // Yield thread execution without adding artificial 1ms delay
+            std::this_thread::yield();
         }
     }
 }

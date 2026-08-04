@@ -32,6 +32,18 @@ void PipelineStatistics::SetQueueMetrics(size_t currentSize, size_t capacity) {
     queue_capacity_.store(capacity, std::memory_order_relaxed);
 }
 
+void PipelineStatistics::UpdateRates(double elapsedSecs) {
+    if (elapsedSecs <= 0.0) return;
+    uint64_t currentFrames = frames_processed_.load(std::memory_order_relaxed);
+    double fps = static_cast<double>(currentFrames - last_frames_) / elapsedSecs;
+    fps_.store(fps, std::memory_order_relaxed);
+    last_frames_ = currentFrames;
+}
+
+double PipelineStatistics::GetFps() const {
+    return fps_.load(std::memory_order_relaxed);
+}
+
 uint64_t PipelineStatistics::GetFramesProcessed() const {
     return frames_processed_.load(std::memory_order_relaxed);
 }

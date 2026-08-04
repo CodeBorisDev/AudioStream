@@ -93,7 +93,6 @@ bool CaptureSession::InitializeWasapi(const std::wstring& deviceId,
         }
     }
 
-    // Expose device friendly name in stats
     Microsoft::WRL::ComPtr<IPropertyStore> store;
     if (SUCCEEDED(device->OpenPropertyStore(STGM_READ, store.GetAddressOf()))) {
         PROPVARIANT prop;
@@ -116,7 +115,6 @@ bool CaptureSession::InitializeWasapi(const std::wstring& deviceId,
         return false;
     }
 
-    // Capture stats formatting
     AudioFormat fmt;
     fmt.sample_rate = (*mixFormat)->nSamplesPerSec;
     fmt.channels = (*mixFormat)->nChannels;
@@ -153,18 +151,18 @@ bool CaptureSession::InitializeWasapi(const std::wstring& deviceId,
     statistics_->SetSampleRate(fmt.sample_rate);
     statistics_->SetChannels(fmt.channels);
 
-    // Initialize in Loopback mode (shared)
+    // Initialize WASAPI in Event-Driven Loopback Mode (AUDCLNT_STREAMFLAGS_EVENTCALLBACK)
     REFERENCE_TIME bufferDuration = static_cast<REFERENCE_TIME>(bufferSizeMs) * 10000; // ms to 100-nanoseconds
     hr = client->Initialize(
         AUDCLNT_SHAREMODE_SHARED,
-        AUDCLNT_STREAMFLAGS_LOOPBACK,
+        AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
         bufferDuration,
         0,
         *mixFormat,
         nullptr
     );
     if (FAILED(hr)) {
-        if (logger_) logger_->Error("[CaptureSession] Initialize failed: " + wasapi::GetHResultString(hr));
+        if (logger_) logger_->Error("[CaptureSession] Initialize Event-Driven WASAPI failed: " + wasapi::GetHResultString(hr));
         return false;
     }
 
@@ -178,7 +176,6 @@ bool CaptureSession::InitializeWasapi(const std::wstring& deviceId,
 }
 
 void CaptureSession::CaptureLoop(std::wstring deviceId, int bufferSizeMs) {
-    // 1. Initialize COM on this background thread
     wasapi::ComInitializer com;
     if (!com.IsInitialized()) {
         if (logger_) logger_->Error("[CaptureSession] COM Initialization failed inside loop.");
@@ -195,87 +192,99 @@ void CaptureSession::CaptureLoop(std::wstring deviceId, int bufferSizeMs) {
         return;
     }
 
-    HRESULT hr = client->Start();
-    if (FAILED(hr)) {
-        if (logger_) logger_->Error("[CaptureSession] Failed to start IAudioClient: " + wasapi::GetHResultString(hr));
+    // Create high-resolution Windows event handle for hardware zero-sleep WASAPI notifications
+    HANDLE hEvent = CreateEvent(nullptr, FALSE, FALSE, nullptr);
+    if (!hEvent) {
+        if (logger_) logger_->Error("[CaptureSession] CreateEvent failed for WASAPI loopback.");
         CoTaskMemFree(mixFormat);
         is_running_ = false;
         return;
     }
 
-    if (logger_) logger_->Info("[CaptureSession] WASAPI Capture Loop started successfully.");
+    HRESULT hr = client->SetEventHandle(hEvent);
+    if (FAILED(hr)) {
+        if (logger_) logger_->Error("[CaptureSession] SetEventHandle failed: " + wasapi::GetHResultString(hr));
+        CloseHandle(hEvent);
+        CoTaskMemFree(mixFormat);
+        is_running_ = false;
+        return;
+    }
+
+    hr = client->Start();
+    if (FAILED(hr)) {
+        if (logger_) logger_->Error("[CaptureSession] Failed to start IAudioClient: " + wasapi::GetHResultString(hr));
+        CloseHandle(hEvent);
+        CoTaskMemFree(mixFormat);
+        is_running_ = false;
+        return;
+    }
+
+    if (logger_) logger_->Info("[CaptureSession] Event-Driven WASAPI Zero-Sleep Capture Loop started successfully.");
     statistics_->SetCapturing(true);
 
     auto startTime = std::chrono::steady_clock::now();
-
-    // Max preallocated silent block representation
     std::vector<uint8_t> silentBuffer;
 
     while (is_running_) {
+        // Wait for WASAPI hardware event notification with 20ms fallback timeout
+        DWORD waitResult = WaitForSingleObject(hEvent, 20);
+        if (!is_running_) break;
+
+        if (waitResult != WAIT_OBJECT_0 && waitResult != WAIT_TIMEOUT) {
+            continue;
+        }
+
+        // Drain all available WASAPI packets immediately upon event signal
         UINT32 nextPacketSize = 0;
-        hr = captureClient->GetNextPacketSize(&nextPacketSize);
-        if (FAILED(hr)) {
-            if (logger_ && hr != AUDCLNT_E_DEVICE_INVALIDATED) {
-                logger_->Warn("[CaptureSession] GetNextPacketSize failed: " + wasapi::GetHResultString(hr));
+        while (is_running_ && SUCCEEDED(captureClient->GetNextPacketSize(&nextPacketSize)) && nextPacketSize > 0) {
+            BYTE* pData = nullptr;
+            UINT32 numFramesToRead = 0;
+            DWORD dwFlags = 0;
+            UINT64 devicePosition = 0;
+            UINT64 qpcPosition = 0;
+
+            hr = captureClient->GetBuffer(&pData, &numFramesToRead, &dwFlags, &devicePosition, &qpcPosition);
+            if (FAILED(hr)) {
+                if (hr == AUDCLNT_E_DEVICE_INVALIDATED) {
+                    is_running_ = false;
+                    break;
+                }
+                continue;
             }
-            if (hr == AUDCLNT_E_DEVICE_INVALIDATED) break; // Recover/Exit on disconnect
-        }
 
-        if (nextPacketSize == 0) {
-            // Buffer empty, wait half of the requested buffer duration to keep CPU low
-            std::this_thread::sleep_for(std::chrono::milliseconds(bufferSizeMs / 2));
-            continue;
-        }
+            size_t bytesPerFrame = mixFormat->nBlockAlign;
+            size_t dataSizeBytes = numFramesToRead * bytesPerFrame;
+            uint32_t sampleCount = numFramesToRead * mixFormat->nChannels;
 
-        BYTE* pData = nullptr;
-        UINT32 numFramesToRead = 0;
-        DWORD dwFlags = 0;
-        UINT64 devicePosition = 0;
-        UINT64 qpcPosition = 0;
-
-        hr = captureClient->GetBuffer(&pData, &numFramesToRead, &dwFlags, &devicePosition, &qpcPosition);
-        if (FAILED(hr)) {
-            if (logger_ && hr != AUDCLNT_E_DEVICE_INVALIDATED) {
-                logger_->Warn("[CaptureSession] GetBuffer failed: " + wasapi::GetHResultString(hr));
+            bool pushed = false;
+            if (dwFlags & AUDCLNT_BUFFERFLAGS_SILENT) {
+                if (silentBuffer.size() < dataSizeBytes) {
+                    silentBuffer.resize(dataSizeBytes, 0);
+                }
+                pushed = ring_buffer_->Push(silentBuffer.data(), dataSizeBytes, qpcPosition, numFramesToRead, sampleCount);
+                if (pushed) {
+                    statistics_->IncrementSilentFrames(numFramesToRead);
+                }
+            } else {
+                pushed = ring_buffer_->Push(pData, dataSizeBytes, qpcPosition, numFramesToRead, sampleCount);
             }
-            if (hr == AUDCLNT_E_DEVICE_INVALIDATED) break;
-            continue;
-        }
 
-        size_t bytesPerFrame = mixFormat->nBlockAlign;
-        size_t dataSizeBytes = numFramesToRead * bytesPerFrame;
-        uint32_t sampleCount = numFramesToRead * mixFormat->nChannels;
-
-        bool pushed = false;
-        if (dwFlags & AUDCLNT_BUFFERFLAGS_SILENT) {
-            // Handle silence packets by padding buffer with zeros
-            if (silentBuffer.size() < dataSizeBytes) {
-                silentBuffer.resize(dataSizeBytes, 0);
-            }
-            pushed = ring_buffer_->Push(silentBuffer.data(), dataSizeBytes, qpcPosition, numFramesToRead, sampleCount);
             if (pushed) {
-                statistics_->IncrementSilentFrames(numFramesToRead);
+                statistics_->IncrementFramesCaptured(numFramesToRead);
+            } else {
+                statistics_->IncrementFramesDropped(numFramesToRead);
             }
-        } else {
-            pushed = ring_buffer_->Push(pData, dataSizeBytes, qpcPosition, numFramesToRead, sampleCount);
+
+            captureClient->ReleaseBuffer(numFramesToRead);
+
+            statistics_->SetBufferFillPercentage(ring_buffer_->GetFillPercentage());
+            auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - startTime).count();
+            statistics_->SetCaptureDurationSeconds(static_cast<double>(elapsed) / 1000.0);
         }
-
-        if (pushed) {
-            statistics_->IncrementFramesCaptured(numFramesToRead);
-        } else {
-            statistics_->IncrementFramesDropped(numFramesToRead);
-        }
-
-        // Release buffer immediately
-        captureClient->ReleaseBuffer(numFramesToRead);
-
-        // Update fill rate and capture duration stats
-        statistics_->SetBufferFillPercentage(ring_buffer_->GetFillPercentage());
-        auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - startTime).count();
-        statistics_->SetCaptureDurationSeconds(static_cast<double>(elapsed) / 1000.0);
     }
 
     client->Stop();
+    CloseHandle(hEvent);
     CoTaskMemFree(mixFormat);
 
     statistics_->SetCapturing(false);

@@ -60,6 +60,7 @@ private:
     EncoderCapabilities             capabilities_;
     std::vector<float>              pcm_float_buffer_;
     std::vector<uint8_t>            encoded_buffer_;
+    std::vector<uint8_t>            pcm_accumulator_;
     bool                            initialized_{false};
 };
 

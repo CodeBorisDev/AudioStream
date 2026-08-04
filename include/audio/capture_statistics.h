@@ -27,8 +27,11 @@ public:
     void SetChannels(uint32_t count);
     void SetDeviceName(const std::wstring& name);
 
+    void UpdateRates(double elapsedSecs);
+
     // Getters (Thread-safe)
     bool IsCapturing() const;
+    double GetFps() const;
     uint64_t GetFramesCaptured() const;
     uint64_t GetFramesDropped() const;
     uint64_t GetSilentFrames() const;
@@ -47,6 +50,8 @@ private:
     std::atomic<double>   capture_duration_seconds_{0.0};
     std::atomic<uint32_t> sample_rate_{0};
     std::atomic<uint32_t> channels_{0};
+    std::atomic<double>   fps_{0.0};
+    uint64_t              last_frames_{0};
 
     mutable std::mutex    device_mutex_;
     std::wstring          device_name_;

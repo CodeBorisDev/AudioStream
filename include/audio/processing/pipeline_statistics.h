@@ -20,8 +20,10 @@ public:
     void SetProcessingTimeUs(double microseconds);
     void SetPipelineLatencyMs(float milliseconds);
     void SetQueueMetrics(size_t currentSize, size_t capacity);
+    void UpdateRates(double elapsedSecs);
 
     // Getters
+    double   GetFps() const;
     uint64_t GetFramesProcessed() const;
     uint64_t GetFramesRejected() const;
     double   GetProcessingTimeUs() const;
@@ -38,6 +40,8 @@ private:
     std::atomic<float>    pipeline_latency_ms_{0.0f};
     std::atomic<size_t>   queue_size_{0};
     std::atomic<size_t>   queue_capacity_{0};
+    std::atomic<double>   fps_{0.0};
+    uint64_t              last_frames_{0};
 };
 
 } // namespace audiostream::audio::processing

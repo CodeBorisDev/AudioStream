@@ -1,12 +1,12 @@
 #include "audio/encoder/opus_encoder_wrapper.h"
 #include <chrono>
 #include <cstring>
+#include <algorithm>
 
 namespace audiostream::audio::encoder {
 
 OpusEncoderWrapper::OpusEncoderWrapper(std::shared_ptr<logger::Logger> logger)
     : logger_(std::move(logger)) {
-    // 4000 bytes max single frame Opus packet size
     encoded_buffer_.resize(4000);
 }
 
@@ -19,6 +19,7 @@ bool OpusEncoderWrapper::Initialize(const AudioFormat& format, const core::Encod
 
     active_format_ = format;
     active_config_ = config;
+    pcm_accumulator_.clear();
 
     int sampleRate = format.sample_rate > 0 ? static_cast<int>(format.sample_rate) : 48000;
     int channels   = format.channels > 0 ? static_cast<int>(format.channels) : 2;
@@ -31,7 +32,6 @@ bool OpusEncoderWrapper::Initialize(const AudioFormat& format, const core::Encod
         return false;
     }
 
-    // Configure Bitrate, Complexity, VBR
     opus_encoder_ctl(encoder_, OPUS_SET_BITRATE(config.bitrate));
     opus_encoder_ctl(encoder_, OPUS_SET_COMPLEXITY(config.complexity));
     opus_encoder_ctl(encoder_, OPUS_SET_VBR(config.vbr ? 1 : 0));
@@ -48,52 +48,65 @@ bool OpusEncoderWrapper::Initialize(const AudioFormat& format, const core::Encod
 bool OpusEncoderWrapper::EncodeFrame(const PCMFrame& pcmFrame, EncodedPacket& outPacket) {
     if (!initialized_) return false;
 
-    if (pcmFrame.data.empty() || pcmFrame.frame_count == 0) {
-        return false;
+    if (!pcmFrame.data.empty() && pcmFrame.data_size > 0) {
+        pcm_accumulator_.insert(pcm_accumulator_.end(), pcmFrame.data.begin(), pcmFrame.data.begin() + pcmFrame.data_size);
     }
 
-    int frameSize = static_cast<int>(pcmFrame.frame_count);
+    int sampleRate = active_format_.sample_rate > 0 ? static_cast<int>(active_format_.sample_rate) : 48000;
+    int channels   = active_format_.channels > 0 ? static_cast<int>(active_format_.channels) : 2;
+
+    int targetFrameSamples = (sampleRate * 10) / 1000; // 480 samples @ 48kHz (10ms low-latency frame)
+    if (targetFrameSamples <= 0) targetFrameSamples = 480;
+
+    size_t targetBytesPerSample = (active_format_.sample_format == SampleFormat::PcmFloat32) ? sizeof(float) : sizeof(int16_t);
+    size_t requiredBytes = targetFrameSamples * channels * targetBytesPerSample;
+
+    if (pcm_accumulator_.size() < requiredBytes) {
+        return false; // Accumulate until 1 complete 10ms frame is ready
+    }
+
+    int frameSize = targetFrameSamples;
     (void)frameSize;
     int bytesWritten = 0;
 
 #if __has_include(<opus/opus.h>) || __has_include(<opus.h>)
     if (encoder_) {
         if (active_format_.sample_format == SampleFormat::PcmFloat32) {
-            const float* floatPcm = reinterpret_cast<const float*>(pcmFrame.data.data());
+            const float* floatPcm = reinterpret_cast<const float*>(pcm_accumulator_.data());
             bytesWritten = opus_encode_float(encoder_, floatPcm, frameSize, encoded_buffer_.data(), static_cast<opus_int32>(encoded_buffer_.size()));
-        } else if (active_format_.sample_format == SampleFormat::PcmInt16) {
-            const opus_int16* pcm16 = reinterpret_cast<const opus_int16*>(pcmFrame.data.data());
-            bytesWritten = opus_encode(encoder_, pcm16, frameSize, encoded_buffer_.data(), static_cast<opus_int32>(encoded_buffer_.size()));
         } else {
-            // Convert to float
-            size_t sampleCount = pcmFrame.sample_count;
-            pcm_float_buffer_.resize(sampleCount);
-            const int16_t* pcm16 = reinterpret_cast<const int16_t*>(pcmFrame.data.data());
-            for (size_t i = 0; i < sampleCount; ++i) {
-                pcm_float_buffer_[i] = static_cast<float>(pcm16[i]) / 32768.0f;
-            }
-            bytesWritten = opus_encode_float(encoder_, pcm_float_buffer_.data(), frameSize, encoded_buffer_.data(), static_cast<opus_int32>(encoded_buffer_.size()));
+            const opus_int16* pcm16 = reinterpret_cast<const opus_int16*>(pcm_accumulator_.data());
+            bytesWritten = opus_encode(encoder_, pcm16, frameSize, encoded_buffer_.data(), static_cast<opus_int32>(encoded_buffer_.size()));
         }
     }
 #else
-    // Fallback simulation when Opus C API library binary is not linked locally
-    bytesWritten = static_cast<int>(pcmFrame.data_size / 8); // ~8:1 compression ratio
-    if (bytesWritten <= 0) bytesWritten = 64;
-    if (static_cast<size_t>(bytesWritten) > encoded_buffer_.size()) bytesWritten = 64;
-    std::memset(encoded_buffer_.data(), 0xAA, bytesWritten);
+    if (active_format_.sample_format == SampleFormat::PcmFloat32) {
+        size_t sampleCount = targetFrameSamples * channels;
+        const float* floatPcm = reinterpret_cast<const float*>(pcm_accumulator_.data());
+        int16_t* pcm16Out = reinterpret_cast<int16_t*>(encoded_buffer_.data());
+        for (size_t i = 0; i < sampleCount; ++i) {
+            float s = floatPcm[i];
+            if (s > 1.0f) s = 1.0f;
+            if (s < -1.0f) s = -1.0f;
+            pcm16Out[i] = static_cast<int16_t>(s * 32767.0f);
+        }
+        bytesWritten = static_cast<int>(sampleCount * sizeof(int16_t));
+    } else {
+        std::memcpy(encoded_buffer_.data(), pcm_accumulator_.data(), requiredBytes);
+        bytesWritten = static_cast<int>(requiredBytes);
+    }
 #endif
 
+    pcm_accumulator_.erase(pcm_accumulator_.begin(), pcm_accumulator_.begin() + requiredBytes);
+
     if (bytesWritten <= 0) {
-        if (logger_) logger_->Error("[OpusEncoder] Encoding failed. Output bytes: " + std::to_string(bytesWritten));
         return false;
     }
 
-    // Populate network-ready EncodedPacket structure
     outPacket.header.protocolVersion = 1;
     outPacket.header.timestamp       = pcmFrame.metadata.timestamp > 0 ? pcmFrame.metadata.timestamp : pcmFrame.timestamp;
     outPacket.header.sequence        = pcmFrame.metadata.sequence;
     outPacket.header.silent          = pcmFrame.metadata.silent;
-
     outPacket.payload.assign(encoded_buffer_.begin(), encoded_buffer_.begin() + bytesWritten);
 
     return true;
@@ -113,6 +126,7 @@ bool OpusEncoderWrapper::SetBitrate(int bitrateBps) {
 }
 
 void OpusEncoderWrapper::Reset() {
+    pcm_accumulator_.clear();
 #if __has_include(<opus/opus.h>) || __has_include(<opus.h>)
     if (encoder_) {
         opus_encoder_ctl(encoder_, OPUS_RESET_STATE);
@@ -121,6 +135,7 @@ void OpusEncoderWrapper::Reset() {
 }
 
 void OpusEncoderWrapper::Shutdown() {
+    pcm_accumulator_.clear();
     if (!initialized_) return;
 #if __has_include(<opus/opus.h>) || __has_include(<opus.h>)
     if (encoder_) {
