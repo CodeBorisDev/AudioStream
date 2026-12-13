@@ -153,7 +153,7 @@ AudioStream Server requires the companion **AudioStream Mobile Client App** inst
 
 Make sure to install and set up the mobile client app on your target receiver device:
 
-👉 <a href="https://github.com/YourUsername/AudioStreamClient" target="_blank">Download AudioStream Mobile Client App From Github</a>
+👉 <a href="https://github.com/CodeBorisDev/AudioStream-Android/tree/main" target="_blank">Download AudioStream Mobile Client App From Github</a>
 
 ---
 
