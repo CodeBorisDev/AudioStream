@@ -29,6 +29,7 @@ constexpr std::string_view DEFAULT_SERVER_NAME  = "My AudioStream Server";
 constexpr int              DEFAULT_PORT         = 8080;
 constexpr bool             DEFAULT_AUTO_START            = false;   // streaming server auto-starts with app
 constexpr bool             DEFAULT_STARTUP_WITH_WINDOWS  = false;   // app registers itself on Windows boot
+constexpr bool             DEFAULT_MINIMIZE_TO_TRAY      = true;    // minimize hides window to system tray
 constexpr std::string_view DEFAULT_THEME        = "dark";
 constexpr std::string_view DEFAULT_LOG_LEVEL    = "INFO";
 
@@ -48,5 +49,12 @@ constexpr int              DEFAULT_NETWORK_PORT         = 5000;
 constexpr std::string_view DEFAULT_BIND_ADDRESS         = "0.0.0.0";
 constexpr int              DEFAULT_MAX_CLIENTS          = 8;
 constexpr int              DEFAULT_HEARTBEAT_TIMEOUT_MS = 5000;
+
+// ── Default USB direct streaming configuration values ────────────────────────
+constexpr std::string_view DEFAULT_TRANSPORT_MODE       = "usb";
+constexpr bool             DEFAULT_USB_ENABLED          = true;
+constexpr int              DEFAULT_USB_PORT             = 5000;
+constexpr bool             DEFAULT_USB_AUTO_ADB_REVERSE = true;
+constexpr std::string_view DEFAULT_USB_ADB_PATH         = "auto";
 
 } // namespace audiostream::core

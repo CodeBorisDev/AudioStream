@@ -4,8 +4,10 @@
 #include "network/udp_socket.h"
 #include "network/client_manager.h"
 #include "network/network_statistics.h"
+#include "network/tcp_usb_server.h"
 #include "logger/logger.h"
 #include <memory>
+#include <chrono>
 
 namespace audiostream::network {
 
@@ -17,8 +19,9 @@ public:
                  std::shared_ptr<NetworkStatistics>     stats);
     ~PacketSender() = default;
 
-    // Process and send next available encoded packet from queue to all active clients
-    bool SendNextPacket(std::shared_ptr<audio::encoder::PacketQueue> packetQueue);
+    // Process and send next available encoded packet from queue to all active UDP & USB TCP clients
+    bool SendNextPacket(std::shared_ptr<audio::encoder::PacketQueue> packetQueue,
+                        TcpUsbServer* usbServer = nullptr);
 
 private:
     std::shared_ptr<logger::Logger>    logger_;

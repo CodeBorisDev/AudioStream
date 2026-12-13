@@ -35,6 +35,7 @@ bool RingBuffer::Push(const uint8_t* raw_data, size_t size, uint64_t timestamp, 
     std::memcpy(slot.data.data(), raw_data, copy_size);
 
     tail_.store(t + 1, std::memory_order_release);
+    wait_cv_.notify_one();
     return true;
 }
 
@@ -75,8 +76,25 @@ float RingBuffer::GetFillPercentage() const {
     return (static_cast<float>(GetSize()) / static_cast<float>(capacity_)) * 100.0f;
 }
 
+void RingBuffer::WaitForData(std::chrono::milliseconds timeout) {
+    if (GetSize() > 0 || woken_.load(std::memory_order_acquire)) return;
+    std::unique_lock<std::mutex> lock(wait_mutex_);
+    wait_cv_.wait_for(lock, timeout, [this]() {
+        return GetSize() > 0 || woken_.load(std::memory_order_acquire);
+    });
+}
+
+void RingBuffer::Wake() {
+    {
+        std::lock_guard<std::mutex> lock(wait_mutex_);
+        woken_.store(true, std::memory_order_release);
+    }
+    wait_cv_.notify_all();
+}
+
 void RingBuffer::Clear() {
     // Reset indices to empty
+    woken_.store(false, std::memory_order_release);
     size_t t = tail_.load(std::memory_order_relaxed);
     head_.store(t, std::memory_order_release);
 }

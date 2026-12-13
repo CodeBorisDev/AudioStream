@@ -26,17 +26,21 @@ constexpr int PATCH = 0;      // Bug fixes only
 // ── Build metadata ────────────────────────────────────────────────────────────
 constexpr int         BUILD_NUMBER  = 1005;
 constexpr std::string_view RELEASE_DATE = "2026-07-15";
+#ifdef NDEBUG
+constexpr std::string_view BUILD_TYPE   = "Release";     // "Debug" | "Release" | "RelWithDebInfo"
+#else
 constexpr std::string_view BUILD_TYPE   = "Debug";       // "Debug" | "Release" | "RelWithDebInfo"
+#endif
 
 // ── Application identity ──────────────────────────────────────────────────────
 constexpr std::string_view APP_NAME         = "AudioStream Server";
 constexpr std::string_view APP_AUTHOR       = "AudioStream Contributors";
-constexpr std::string_view APP_DESCRIPTION  = "Windows WASAPI → Opus → UDP streaming server";
-constexpr std::string_view APP_LICENSE      = "MIT";
+constexpr std::string_view APP_DESCRIPTION  = "Windows WASAPI → Opus → UDP/USB streaming server";
+constexpr std::string_view APP_LICENSE      = "GPL-3.0";
 constexpr std::string_view APP_REPOSITORY   = "https://github.com/CodeBorisDev/AudioStream/tree/main";
 
 // ── Network / protocol ────────────────────────────────────────────────────────
-constexpr std::string_view PROTOCOL_NAME    = "AudioStream/UDP";
+constexpr std::string_view PROTOCOL_NAME    = "AudioStream/UDP+USB";
 constexpr int              PROTOCOL_VERSION = 1;    // wire-format version
 
 // ── Codec ─────────────────────────────────────────────────────────────────────
@@ -45,7 +49,7 @@ constexpr int              CODEC_SAMPLE_RATE= 48000; // Hz
 constexpr int              CODEC_CHANNELS   = 2;     // stereo
 
 // ── Security ─────────────────────────────────────────────────────────────────
-constexpr std::string_view ENCRYPTION_ALGO  = "AES-256-GCM";
+constexpr std::string_view ENCRYPTION_ALGO  = "None (LAN/USB Direct)";
 
 // ── Helpers — pre-formatted strings (computed at compile time) ────────────────
 //

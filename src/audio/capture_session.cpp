@@ -29,25 +29,37 @@ CaptureSession::~CaptureSession() {
 bool CaptureSession::Start(const std::wstring& deviceId, int bufferSizeMs) {
     if (is_running_) return true;
 
+    auto initPromise = std::make_shared<std::promise<bool>>();
+    std::future<bool> initFuture = initPromise->get_future();
+
     is_running_ = true;
-    capture_thread_ = std::thread(&CaptureSession::CaptureLoop, this, deviceId, bufferSizeMs);
+    capture_thread_ = std::thread(&CaptureSession::CaptureLoop, this, deviceId, bufferSizeMs, initPromise);
+
+    // Wait for WASAPI initialization and IAudioClient::Start() to succeed or fail
+    if (!initFuture.get()) {
+        is_running_ = false;
+        if (capture_thread_.joinable()) {
+            capture_thread_.join();
+        }
+        if (logger_) {
+            logger_->Error("[CaptureSession] Capture initialization failed; thread aborted.");
+        }
+        return false;
+    }
 
     if (logger_) {
-        logger_->Info("[CaptureSession] Capture thread spawned successfully.");
+        logger_->Info("[CaptureSession] Capture thread started and WASAPI active.");
     }
     return true;
 }
 
 void CaptureSession::Stop() {
-    if (!is_running_) return;
-
     is_running_ = false;
     if (capture_thread_.joinable()) {
         capture_thread_.join();
-    }
-
-    if (logger_) {
-        logger_->Info("[CaptureSession] Capture thread joined cleanly.");
+        if (logger_) {
+            logger_->Info("[CaptureSession] Capture thread joined cleanly.");
+        }
     }
 }
 
@@ -163,23 +175,35 @@ bool CaptureSession::InitializeWasapi(const std::wstring& deviceId,
     );
     if (FAILED(hr)) {
         if (logger_) logger_->Error("[CaptureSession] Initialize Event-Driven WASAPI failed: " + wasapi::GetHResultString(hr));
+        CoTaskMemFree(*mixFormat);
+        *mixFormat = nullptr;
         return false;
     }
 
     hr = client->GetService(__uuidof(IAudioCaptureClient), reinterpret_cast<void**>(captureClient.GetAddressOf()));
     if (FAILED(hr)) {
         if (logger_) logger_->Error("[CaptureSession] GetService IAudioCaptureClient failed: " + wasapi::GetHResultString(hr));
+        CoTaskMemFree(*mixFormat);
+        *mixFormat = nullptr;
         return false;
     }
 
     return true;
 }
 
-void CaptureSession::CaptureLoop(std::wstring deviceId, int bufferSizeMs) {
+void CaptureSession::CaptureLoop(std::wstring deviceId, int bufferSizeMs, std::shared_ptr<std::promise<bool>> initPromise) {
+    auto signalInit = [&](bool ok) {
+        if (initPromise) {
+            initPromise->set_value(ok);
+            initPromise.reset();
+        }
+    };
+
     wasapi::ComInitializer com;
     if (!com.IsInitialized()) {
         if (logger_) logger_->Error("[CaptureSession] COM Initialization failed inside loop.");
         is_running_ = false;
+        signalInit(false);
         return;
     }
 
@@ -189,15 +213,21 @@ void CaptureSession::CaptureLoop(std::wstring deviceId, int bufferSizeMs) {
 
     if (!InitializeWasapi(deviceId, bufferSizeMs, client, captureClient, &mixFormat)) {
         is_running_ = false;
+        signalInit(false);
         return;
     }
+
+    struct MixFormatGuard {
+        WAVEFORMATEX* ptr;
+        ~MixFormatGuard() { if (ptr) CoTaskMemFree(ptr); }
+    } mixGuard{mixFormat};
 
     // Create high-resolution Windows event handle for hardware zero-sleep WASAPI notifications
     HANDLE hEvent = CreateEvent(nullptr, FALSE, FALSE, nullptr);
     if (!hEvent) {
         if (logger_) logger_->Error("[CaptureSession] CreateEvent failed for WASAPI loopback.");
-        CoTaskMemFree(mixFormat);
         is_running_ = false;
+        signalInit(false);
         return;
     }
 
@@ -205,8 +235,8 @@ void CaptureSession::CaptureLoop(std::wstring deviceId, int bufferSizeMs) {
     if (FAILED(hr)) {
         if (logger_) logger_->Error("[CaptureSession] SetEventHandle failed: " + wasapi::GetHResultString(hr));
         CloseHandle(hEvent);
-        CoTaskMemFree(mixFormat);
         is_running_ = false;
+        signalInit(false);
         return;
     }
 
@@ -214,11 +244,12 @@ void CaptureSession::CaptureLoop(std::wstring deviceId, int bufferSizeMs) {
     if (FAILED(hr)) {
         if (logger_) logger_->Error("[CaptureSession] Failed to start IAudioClient: " + wasapi::GetHResultString(hr));
         CloseHandle(hEvent);
-        CoTaskMemFree(mixFormat);
         is_running_ = false;
+        signalInit(false);
         return;
     }
 
+    signalInit(true);
     if (logger_) logger_->Info("[CaptureSession] Event-Driven WASAPI Zero-Sleep Capture Loop started successfully.");
     statistics_->SetCapturing(true);
 
@@ -255,18 +286,21 @@ void CaptureSession::CaptureLoop(std::wstring deviceId, int bufferSizeMs) {
             size_t bytesPerFrame = mixFormat->nBlockAlign;
             size_t dataSizeBytes = numFramesToRead * bytesPerFrame;
             uint32_t sampleCount = numFramesToRead * mixFormat->nChannels;
+            uint64_t frameTimestamp = (qpcPosition > 0)
+                ? qpcPosition
+                : static_cast<uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());
 
             bool pushed = false;
             if (dwFlags & AUDCLNT_BUFFERFLAGS_SILENT) {
                 if (silentBuffer.size() < dataSizeBytes) {
                     silentBuffer.resize(dataSizeBytes, 0);
                 }
-                pushed = ring_buffer_->Push(silentBuffer.data(), dataSizeBytes, qpcPosition, numFramesToRead, sampleCount);
+                pushed = ring_buffer_->Push(silentBuffer.data(), dataSizeBytes, frameTimestamp, numFramesToRead, sampleCount);
                 if (pushed) {
                     statistics_->IncrementSilentFrames(numFramesToRead);
                 }
             } else {
-                pushed = ring_buffer_->Push(pData, dataSizeBytes, qpcPosition, numFramesToRead, sampleCount);
+                pushed = ring_buffer_->Push(pData, dataSizeBytes, frameTimestamp, numFramesToRead, sampleCount);
             }
 
             if (pushed) {
@@ -285,7 +319,6 @@ void CaptureSession::CaptureLoop(std::wstring deviceId, int bufferSizeMs) {
 
     client->Stop();
     CloseHandle(hEvent);
-    CoTaskMemFree(mixFormat);
 
     statistics_->SetCapturing(false);
     is_running_ = false;

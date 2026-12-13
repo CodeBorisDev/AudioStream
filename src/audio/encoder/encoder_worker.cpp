@@ -62,6 +62,7 @@ bool EncoderWorker::Start(std::shared_ptr<processing::AudioFrameQueue> pcmQueue)
 
     state_.store(EncoderState::Starting);
     running_.store(true);
+    active_pcm_queue_ = pcmQueue;
     packet_sequence_ = 0;
 
     if (stats_) stats_->Reset();
@@ -85,10 +86,12 @@ void EncoderWorker::Stop() {
 
     state_.store(EncoderState::Stopping);
     running_.store(false);
+    if (active_pcm_queue_) active_pcm_queue_->Wake();
 
     if (worker_thread_.joinable()) {
         worker_thread_.join();
     }
+    active_pcm_queue_.reset();
 
     state_.store(EncoderState::Idle);
     if (logger_) logger_->Info("[EncoderWorker] Encoding worker thread stopped cleanly.");
@@ -126,10 +129,17 @@ void EncoderWorker::WorkerThreadLoop(std::shared_ptr<processing::AudioFrameQueue
 
     while (running_.load(std::memory_order_relaxed)) {
         if (pcmQueue->Pop(pcmFrame)) {
-            auto startTime = std::chrono::steady_clock::now();
+            encoder_wrapper_->PushInputFrame(pcmFrame);
 
-            // Perform Opus compression
-            if (encoder_wrapper_->EncodeFrame(pcmFrame, packet)) {
+            // Drain all complete Opus frames accumulated from this PCM chunk
+            bool producedAny = false;
+            while (running_.load(std::memory_order_relaxed)) {
+                auto startTime = std::chrono::steady_clock::now();
+                if (!encoder_wrapper_->EncodeNextPacket(packet)) {
+                    break;
+                }
+                producedAny = true;
+
                 // Assign wrapping 32-bit sequence number
                 packet.header.sequence = packet_sequence_++;
 
@@ -148,12 +158,11 @@ void EncoderWorker::WorkerThreadLoop(std::shared_ptr<processing::AudioFrameQueue
                         stats_->IncrementFramesFailed(); // Packet queue full
                     }
                 }
-            } else {
-                if (stats_) stats_->IncrementFramesFailed();
             }
+            (void)producedAny;
         } else {
-            // Yield thread execution without adding artificial 1ms delay
-            std::this_thread::yield();
+            // Block briefly until AudioFrameQueue receives new frames or Stop() wakes us
+            pcmQueue->WaitForData(std::chrono::milliseconds(5));
         }
     }
 }

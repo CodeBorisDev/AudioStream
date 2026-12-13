@@ -51,6 +51,7 @@ bool AudioPipeline::Start(std::shared_ptr<RingBuffer> inputRingBuffer) {
 
     state_.store(PipelineState::Starting);
     running_.store(true);
+    active_input_buffer_ = inputRingBuffer;
 
     if (stats_) stats_->Reset();
     if (processor_) processor_->Reset();
@@ -73,10 +74,12 @@ void AudioPipeline::Stop() {
 
     state_.store(PipelineState::Stopping);
     running_.store(false);
+    if (active_input_buffer_) active_input_buffer_->Wake();
 
     if (worker_thread_.joinable()) {
         worker_thread_.join();
     }
+    active_input_buffer_.reset();
 
     state_.store(PipelineState::Idle);
     if (logger_) logger_->Info("[AudioPipeline] Pipeline stopped cleanly.");
@@ -106,8 +109,8 @@ void AudioPipeline::PipelineThreadLoop(std::shared_ptr<RingBuffer> inputRingBuff
             // Process frame through AudioProcessor immediately
             processor_->ProcessFrame(frame);
         } else {
-            // Yield thread execution without adding artificial 1ms delay
-            std::this_thread::yield();
+            // Block briefly until RingBuffer receives new frames or Stop() wakes us
+            inputRingBuffer->WaitForData(std::chrono::milliseconds(5));
         }
     }
 }

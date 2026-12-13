@@ -4,6 +4,9 @@
 #include <vector>
 #include <atomic>
 #include <cstddef>
+#include <mutex>
+#include <condition_variable>
+#include <chrono>
 
 namespace audiostream::audio {
 
@@ -23,6 +26,10 @@ public:
     // Pop a PCMFrame from the buffer. Thread-safe for the Consumer thread.
     bool Pop(PCMFrame& out_frame);
 
+    // Block briefly until data is available or Wake() is called.
+    void WaitForData(std::chrono::milliseconds timeout);
+    void Wake();
+
     // Diagnostics/state helpers
     size_t GetSize() const;
     size_t GetCapacity() const { return capacity_; }
@@ -37,6 +44,10 @@ private:
     // Align indices to avoid cache line bouncing/false sharing
     alignas(64) std::atomic<size_t> head_{0};
     alignas(64) std::atomic<size_t> tail_{0};
+
+    std::mutex              wait_mutex_;
+    std::condition_variable wait_cv_;
+    std::atomic<bool>       woken_{false};
 };
 
 } // namespace audiostream::audio

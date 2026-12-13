@@ -43,13 +43,20 @@ bool CoreEngine::Initialize() {
 
     // Initialize AudioEngine if present
     if (audio_engine_) {
+        if (diagnostics_manager_) {
+            diagnostics_manager_->SetAudioEngine(audio_engine_);
+        }
         if (config_) {
-            auto& audioCfg = config_->GetConfig().audio;
-            audio_engine_->SelectDevice(utils::ToWideString(audioCfg.preferred_device));
-            
+            const auto& cfg = config_->GetConfig();
+            audio_engine_->SelectDevice(utils::ToWideString(cfg.audio.preferred_device));
+
             auto concrete = std::dynamic_pointer_cast<audiostream::audio::AudioEngine>(audio_engine_);
             if (concrete) {
-                concrete->SetBufferSizeMs(audioCfg.buffer_size_ms);
+                concrete->SetBufferSizeMs(cfg.audio.buffer_size_ms);
+                concrete->SetEncoderConfig(cfg.encoder);
+                concrete->SetNetworkConfig(cfg.network);
+                concrete->SetUsbConfig(cfg.usb);
+                concrete->SetServerName(cfg.server_name);
             }
         }
         audio_engine_->Initialize();
@@ -78,9 +85,19 @@ bool CoreEngine::Start() {
 
     engine_clock_->Reset();
 
-    // Start AudioEngine capture if configured to auto-start
-    if (audio_engine_) {
-        if (config_ && config_->GetConfig().audio.auto_start_capture) {
+    // Sync latest configuration before starting audio & streaming
+    if (audio_engine_ && config_) {
+        const auto& cfg = config_->GetConfig();
+        audio_engine_->SelectDevice(utils::ToWideString(cfg.audio.preferred_device));
+        auto concrete = std::dynamic_pointer_cast<audiostream::audio::AudioEngine>(audio_engine_);
+        if (concrete) {
+            concrete->SetBufferSizeMs(cfg.audio.buffer_size_ms);
+            concrete->SetEncoderConfig(cfg.encoder);
+            concrete->SetNetworkConfig(cfg.network);
+            concrete->SetUsbConfig(cfg.usb);
+            concrete->SetServerName(cfg.server_name);
+        }
+        if (cfg.audio.auto_start_capture) {
             if (logger_) logger_->Info("[Core] Auto-starting audio capture session...");
             audio_engine_->StartCapture();
         }

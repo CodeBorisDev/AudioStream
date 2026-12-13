@@ -65,6 +65,14 @@ private:
     void SetupLayout();
     void SyncButtonStates();
     void CreateLogTextBox();
+    void FlushLoggerToConsole();
+
+    // ── System tray ──────────────────────────────────────────────────────────
+    void AddTrayIcon();
+    void RemoveTrayIcon();
+    void HideToTray();
+    void RestoreFromTray();
+    void ShowTrayContextMenu();
 
     // ── Render helpers ───────────────────────────────────────────────────────
     void DrawTitlebar(float width);
@@ -94,10 +102,13 @@ private:
     std::shared_ptr<core::CoreEngine>      core_engine_;
 
     // ── Win32 handles ────────────────────────────────────────────────────────
-    HWND     hwnd_         = nullptr;
-    HWND     hwnd_log_box_ = nullptr;
-    COLORREF log_bg_ref_   = RGB(20, 20, 20); // #141414 dark terminal window background
-    HBRUSH   log_brush_    = nullptr;
+    HWND     hwnd_               = nullptr;
+    HWND     hwnd_log_box_       = nullptr;
+    HICON    tray_icon_          = nullptr;
+    bool     tray_icon_added_    = false;
+    UINT     wm_taskbar_created_ = 0;
+    COLORREF log_bg_ref_         = RGB(20, 20, 20); // #141414 dark terminal window background
+    HBRUSH   log_brush_          = nullptr;
 
     // ── Direct2D / DXGI ──────────────────────────────────────────────────────
     Microsoft::WRL::ComPtr<ID3D11Device>        d3d_device_;
@@ -125,6 +136,7 @@ private:
     CustomButton btn_start_;
     CustomButton btn_stop_;
     CustomButton btn_settings_;
+    CustomButton btn_refresh_;
     CustomButton btn_start_cap_;
     CustomButton btn_stop_cap_;
     CustomButton btn_close_;
@@ -137,6 +149,7 @@ private:
     bool is_running_       = false;
     bool is_mouse_tracking_= false;
     std::chrono::steady_clock::time_point session_start_time_{};
+    std::string last_usb_ui_status_;
 };
 
 } // namespace audiostream::gui

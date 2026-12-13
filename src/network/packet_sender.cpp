@@ -12,7 +12,8 @@ PacketSender::PacketSender(std::shared_ptr<logger::Logger>        logger,
       client_manager_(std::move(clientManager)),
       stats_(std::move(stats)) {}
 
-bool PacketSender::SendNextPacket(std::shared_ptr<audio::encoder::PacketQueue> packetQueue) {
+bool PacketSender::SendNextPacket(std::shared_ptr<audio::encoder::PacketQueue> packetQueue,
+                                  TcpUsbServer* usbServer) {
     if (!packetQueue || !socket_ || !client_manager_) return false;
 
     audio::encoder::EncodedPacket encPacket;
@@ -20,28 +21,36 @@ bool PacketSender::SendNextPacket(std::shared_ptr<audio::encoder::PacketQueue> p
         return false; // Queue empty
     }
 
-    auto clients = client_manager_->GetClients();
-    if (clients.empty()) {
-        return true; // Packet popped, but no clients connected to send to
+    auto clients = (socket_ && socket_->IsOpen()) ? client_manager_->GetClients() : std::vector<ClientInfo>{};
+    bool hasUsbClients = (usbServer && usbServer->IsOpen() && usbServer->GetClientCount() > 0);
+    if (clients.empty() && !hasUsbClients) {
+        return true; // Packet popped, but no UDP or USB clients connected
     }
 
     // Build protocol header
     protocol::PacketHeader hdr;
     hdr.magic        = protocol::STREAM_MAGIC;
     hdr.version      = protocol::STREAM_VERSION;
-    hdr.flags        = 0;
+    hdr.flags        = encPacket.header.silent ? 0x01 : 0x00;
     hdr.type         = protocol::PacketType::Audio;
+    hdr.session_id   = 0;
     hdr.sequence     = encPacket.header.sequence;
     hdr.timestamp    = encPacket.header.timestamp;
     hdr.payload_size = static_cast<uint16_t>(encPacket.payload.size());
 
-    // Serialize packet to Big Endian wire format
+    // Serialize packet to Big Endian wire format once
     std::vector<uint8_t> wireData = protocol::PacketSerializer::Serialize(hdr, encPacket.payload);
 
     bool dispatched = false;
     for (const auto& client : clients) {
         if (client.state == ClientState::Streaming || client.state == ClientState::Connected) {
-            hdr.session_id = client.session_id; // Set target client session ID
+            // Patch target client session ID (bytes 5..8, Big Endian) into serialized header
+            uint32_t sid = client.session_id;
+            wireData[5] = static_cast<uint8_t>((sid >> 24) & 0xFF);
+            wireData[6] = static_cast<uint8_t>((sid >> 16) & 0xFF);
+            wireData[7] = static_cast<uint8_t>((sid >> 8) & 0xFF);
+            wireData[8] = static_cast<uint8_t>(sid & 0xFF);
+
             if (socket_->SendTo(client.ip, client.port, wireData.data(), wireData.size())) {
                 dispatched = true;
 
@@ -61,6 +70,12 @@ bool PacketSender::SendNextPacket(std::shared_ptr<audio::encoder::PacketQueue> p
             } else {
                 if (stats_) stats_->IncrementDroppedPackets();
             }
+        }
+    }
+
+    if (hasUsbClients) {
+        if (usbServer->BroadcastAudioPacket(wireData) > 0) {
+            dispatched = true;
         }
     }
 

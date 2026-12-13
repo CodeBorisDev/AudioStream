@@ -43,6 +43,7 @@ enum class ButtonId : int {
     Settings = 12,
     StartCapture = 13,
     StopCapture  = 14,
+    Refresh      = 15,
 
     // ── Reserved for future panels ────────────────────────────────────────────
     AudioDevices = 20,
@@ -60,6 +61,7 @@ constexpr std::string_view ButtonIdName(ButtonId id) noexcept {
         case ButtonId::Settings:     return "Settings";
         case ButtonId::StartCapture: return "StartCapture";
         case ButtonId::StopCapture:  return "StopCapture";
+        case ButtonId::Refresh:      return "Refresh";
         case ButtonId::AudioDevices: return "AudioDevices";
         case ButtonId::NetworkConfig:return "NetworkConfig";
         case ButtonId::About:        return "About";

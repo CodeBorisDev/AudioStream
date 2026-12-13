@@ -8,6 +8,7 @@
 #include "logger/logger.h"
 #include <memory>
 #include <vector>
+#include <cstdint>
 
 #if __has_include(<opus/opus.h>)
 #include <opus/opus.h>
@@ -34,7 +35,13 @@ public:
     // Initialize Opus C encoder with format and configuration
     bool Initialize(const AudioFormat& format, const core::EncoderConfig& config);
 
-    // Encode a raw PCMFrame into an EncodedPacket
+    // Push PCMFrame into internal accumulator (resampling/downmixing if needed)
+    void PushInputFrame(const PCMFrame& pcmFrame);
+
+    // Pop & encode next complete frame from accumulator into outPacket (false if not enough buffered audio yet)
+    bool EncodeNextPacket(EncodedPacket& outPacket);
+
+    // Convenience wrapper: push pcmFrame and encode one packet
     bool EncodeFrame(const PCMFrame& pcmFrame, EncodedPacket& outPacket);
 
     // Dynamically adjust bitrate (in bits per second)
@@ -61,6 +68,13 @@ private:
     std::vector<float>              pcm_float_buffer_;
     std::vector<uint8_t>            encoded_buffer_;
     std::vector<uint8_t>            pcm_accumulator_;
+    int                             encoder_sample_rate_{48000};
+    int                             encoder_channels_{2};
+    int                             frame_duration_ms_{20};
+    bool                            needs_resample_or_downmix_{false};
+    uint64_t                        last_timestamp_{0};
+    uint32_t                        last_sequence_{0};
+    bool                            last_silent_{false};
     bool                            initialized_{false};
 };
 

@@ -17,6 +17,7 @@ bool AudioFrameQueue::Push(const PCMFrame& frame) {
 
     buffer_[currentTail] = frame; // Copy frame (vector inside frame preserves capacity)
     tail_.store(nextTail, std::memory_order_release);
+    wait_cv_.notify_one();
     return true;
 }
 
@@ -32,7 +33,24 @@ bool AudioFrameQueue::Pop(PCMFrame& outFrame) {
     return true;
 }
 
+void AudioFrameQueue::WaitForData(std::chrono::milliseconds timeout) {
+    if (!IsEmpty() || woken_.load(std::memory_order_acquire)) return;
+    std::unique_lock<std::mutex> lock(wait_mutex_);
+    wait_cv_.wait_for(lock, timeout, [this]() {
+        return !IsEmpty() || woken_.load(std::memory_order_acquire);
+    });
+}
+
+void AudioFrameQueue::Wake() {
+    {
+        std::lock_guard<std::mutex> lock(wait_mutex_);
+        woken_.store(true, std::memory_order_release);
+    }
+    wait_cv_.notify_all();
+}
+
 void AudioFrameQueue::Clear() {
+    woken_.store(false, std::memory_order_release);
     size_t currentTail = tail_.load(std::memory_order_relaxed);
     head_.store(currentTail, std::memory_order_release);
 }

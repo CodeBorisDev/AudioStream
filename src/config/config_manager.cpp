@@ -39,6 +39,7 @@ bool ConfigManager::Load() {
         config_.port                 = data.value("port",                 core::DEFAULT_PORT);
         config_.auto_start           = data.value("auto_start",           core::DEFAULT_AUTO_START);
         config_.startup_with_windows = data.value("startup_with_windows", core::DEFAULT_STARTUP_WITH_WINDOWS);
+        config_.minimize_to_tray     = data.value("minimize_to_tray",     core::DEFAULT_MINIMIZE_TO_TRAY);
         config_.audio_debug          = data.value("audio_debug",          false);
         config_.theme                = data.value("theme",                std::string(core::DEFAULT_THEME));
         config_.log_level            = data.value("log_level",            std::string(core::DEFAULT_LOG_LEVEL));
@@ -79,8 +80,24 @@ bool ConfigManager::Load() {
             config_.network.max_clients          = core::DEFAULT_MAX_CLIENTS;
             config_.network.heartbeat_timeout_ms = core::DEFAULT_HEARTBEAT_TIMEOUT_MS;
         }
+
+        if (data.contains("usb")) {
+            auto usbData = data["usb"];
+            config_.usb.transport_mode   = usbData.value("transport_mode",   std::string(core::DEFAULT_TRANSPORT_MODE));
+            config_.usb.enabled          = usbData.value("enabled",          core::DEFAULT_USB_ENABLED);
+            config_.usb.port             = usbData.value("port",             core::DEFAULT_USB_PORT);
+            config_.usb.auto_adb_reverse = usbData.value("auto_adb_reverse", core::DEFAULT_USB_AUTO_ADB_REVERSE);
+            config_.usb.adb_path         = usbData.value("adb_path",         std::string(core::DEFAULT_USB_ADB_PATH));
+        } else {
+            config_.usb.transport_mode   = core::DEFAULT_TRANSPORT_MODE;
+            config_.usb.enabled          = core::DEFAULT_USB_ENABLED;
+            config_.usb.port             = core::DEFAULT_USB_PORT;
+            config_.usb.auto_adb_reverse = core::DEFAULT_USB_AUTO_ADB_REVERSE;
+            config_.usb.adb_path         = core::DEFAULT_USB_ADB_PATH;
+        }
         
         if (logger_) {
+            logger_->SetMinLevelFromString(config_.log_level);
             logger_->Info("Configuration loaded successfully from: " + config_path_);
         }
         return true;
@@ -115,6 +132,7 @@ bool ConfigManager::Save() {
         data["port"]                 = config_.port;
         data["auto_start"]           = config_.auto_start;
         data["startup_with_windows"] = config_.startup_with_windows;
+        data["minimize_to_tray"]     = config_.minimize_to_tray;
         data["audio_debug"]          = config_.audio_debug;
         data["theme"]                = config_.theme;
         data["log_level"]            = config_.log_level;
@@ -138,6 +156,14 @@ bool ConfigManager::Save() {
         netData["max_clients"]          = config_.network.max_clients;
         netData["heartbeat_timeout_ms"] = config_.network.heartbeat_timeout_ms;
         data["network"] = netData;
+
+        json usbData;
+        usbData["transport_mode"]   = config_.usb.transport_mode;
+        usbData["enabled"]          = config_.usb.enabled;
+        usbData["port"]             = config_.usb.port;
+        usbData["auto_adb_reverse"] = config_.usb.auto_adb_reverse;
+        usbData["adb_path"]         = config_.usb.adb_path;
+        data["usb"] = usbData;
 
         f << data.dump(4);
         if (logger_) {
@@ -181,6 +207,8 @@ void ConfigManager::SetToDefaults() {
     config_.port                 = core::DEFAULT_PORT;
     config_.auto_start           = core::DEFAULT_AUTO_START;
     config_.startup_with_windows = core::DEFAULT_STARTUP_WITH_WINDOWS;
+    config_.minimize_to_tray     = core::DEFAULT_MINIMIZE_TO_TRAY;
+    config_.audio_debug          = false;
     config_.theme                = core::DEFAULT_THEME;
     config_.log_level            = core::DEFAULT_LOG_LEVEL;
 
@@ -197,6 +225,12 @@ void ConfigManager::SetToDefaults() {
     config_.network.bind_address         = core::DEFAULT_BIND_ADDRESS;
     config_.network.max_clients          = core::DEFAULT_MAX_CLIENTS;
     config_.network.heartbeat_timeout_ms = core::DEFAULT_HEARTBEAT_TIMEOUT_MS;
+
+    config_.usb.transport_mode   = core::DEFAULT_TRANSPORT_MODE;
+    config_.usb.enabled          = core::DEFAULT_USB_ENABLED;
+    config_.usb.port             = core::DEFAULT_USB_PORT;
+    config_.usb.auto_adb_reverse = core::DEFAULT_USB_AUTO_ADB_REVERSE;
+    config_.usb.adb_path         = core::DEFAULT_USB_ADB_PATH;
 }
 
 } // namespace audiostream::config

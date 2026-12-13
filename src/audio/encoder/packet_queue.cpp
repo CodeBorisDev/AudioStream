@@ -17,6 +17,7 @@ bool PacketQueue::Push(const EncodedPacket& packet) {
 
     buffer_[currentTail] = packet;
     tail_.store(nextTail, std::memory_order_release);
+    wait_cv_.notify_one();
     return true;
 }
 
@@ -32,7 +33,24 @@ bool PacketQueue::Pop(EncodedPacket& outPacket) {
     return true;
 }
 
+void PacketQueue::WaitForData(std::chrono::milliseconds timeout) {
+    if (!IsEmpty() || woken_.load(std::memory_order_acquire)) return;
+    std::unique_lock<std::mutex> lock(wait_mutex_);
+    wait_cv_.wait_for(lock, timeout, [this]() {
+        return !IsEmpty() || woken_.load(std::memory_order_acquire);
+    });
+}
+
+void PacketQueue::Wake() {
+    {
+        std::lock_guard<std::mutex> lock(wait_mutex_);
+        woken_.store(true, std::memory_order_release);
+    }
+    wait_cv_.notify_all();
+}
+
 void PacketQueue::Clear() {
+    woken_.store(false, std::memory_order_release);
     size_t currentTail = tail_.load(std::memory_order_relaxed);
     head_.store(currentTail, std::memory_order_release);
 }

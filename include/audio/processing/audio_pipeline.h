@@ -50,8 +50,9 @@ private:
 
     std::shared_ptr<logger::Logger>     logger_;
     std::shared_ptr<PipelineStatistics> stats_;
-    std::shared_ptr<AudioFrameQueue>     output_queue_;
-    std::unique_ptr<AudioProcessor>       processor_;
+    std::shared_ptr<AudioFrameQueue>    output_queue_;
+    std::shared_ptr<RingBuffer>         active_input_buffer_;
+    std::unique_ptr<AudioProcessor>     processor_;
 
     AudioFormat                          active_format_;
     std::atomic<PipelineState>          state_{PipelineState::Idle};

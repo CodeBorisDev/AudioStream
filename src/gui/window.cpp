@@ -12,9 +12,20 @@
 #include "core/version.h"
 #include "core/constants.h"
 #include <windowsx.h>
+#include <shellapi.h>
 #include <dwmapi.h>
 #include <uxtheme.h>
 #include <sstream>
+
+namespace {
+constexpr UINT WM_APP_DRAIN_LOGS = WM_APP + 1;
+constexpr UINT WM_APP_TRAYICON   = WM_APP + 2;
+constexpr UINT ID_TRAY_ICON      = 100;
+constexpr UINT ID_TRAY_SHOW      = 2001;
+constexpr UINT ID_TRAY_START     = 2002;
+constexpr UINT ID_TRAY_STOP      = 2003;
+constexpr UINT ID_TRAY_EXIT      = 2004;
+} // namespace
 
 #ifndef WS_EX_NOREDIRECTIONBITMAP
 #define WS_EX_NOREDIRECTIONBITMAP 0x00100000L
@@ -44,12 +55,20 @@ MainWindow::MainWindow(std::shared_ptr<logger::Logger>        logger,
       config_(std::move(config)),
       core_engine_(std::move(coreEngine)) {
     log_brush_     = CreateSolidBrush(log_bg_ref_);
-    rect_titlebar_ = D2D1::RectF(0.f, 0.f, 1120.f, 44.f);
+    rect_titlebar_ = D2D1::RectF(0.f, 0.f, 780.f, 44.f);
     btn_start_cap_.label = L"\u25B6  Start Cap";
     btn_stop_cap_.label  = L"\u25A0  Stop Cap";
 }
 
 MainWindow::~MainWindow() {
+    RemoveTrayIcon();
+    if (tray_icon_) {
+        DestroyIcon(tray_icon_);
+        tray_icon_ = nullptr;
+    }
+    if (logger_) {
+        logger_->SetUiNotifyCallback(nullptr);
+    }
     CleanupDirectX();
     if (log_brush_) DeleteObject(log_brush_);
 }
@@ -107,6 +126,8 @@ bool MainWindow::Create(std::wstring_view title, int width, int height) {
 
     if (hIconBig)   SendMessageW(hwnd_, WM_SETICON, ICON_BIG,   reinterpret_cast<LPARAM>(hIconBig));
     if (hIconSmall) SendMessageW(hwnd_, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(hIconSmall));
+    tray_icon_          = hIconSmall;
+    wm_taskbar_created_ = RegisterWindowMessageW(L"TaskbarCreated");
 
     // Force Windows 11 DWM Round Corners
     #ifndef DWMWA_WINDOW_CORNER_PREFERENCE
@@ -131,7 +152,84 @@ bool MainWindow::Create(std::wstring_view title, int width, int height) {
 
     SetupLayout();
     RegisterActions();   // wire ButtonActionRegistry handlers
+
+    if (logger_) {
+        HWND targetHwnd = hwnd_;
+        logger_->SetUiNotifyCallback([targetHwnd]() {
+            if (targetHwnd) {
+                PostMessageW(targetHwnd, WM_APP_DRAIN_LOGS, 0, 0);
+            }
+        });
+        FlushLoggerToConsole();
+    }
     return true;
+}
+
+void MainWindow::AddTrayIcon() {
+    if (!hwnd_ || tray_icon_added_) return;
+
+    NOTIFYICONDATAW nid{};
+    nid.cbSize           = sizeof(NOTIFYICONDATAW);
+    nid.hWnd             = hwnd_;
+    nid.uID              = ID_TRAY_ICON;
+    nid.uFlags           = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+    nid.uCallbackMessage = WM_APP_TRAYICON;
+    nid.hIcon            = tray_icon_ ? tray_icon_ : LoadIconW(nullptr, MAKEINTRESOURCEW(32512));
+    wcscpy_s(nid.szTip, L"AudioStream Server");
+
+    if (Shell_NotifyIconW(NIM_ADD, &nid)) {
+        tray_icon_added_ = true;
+    }
+}
+
+void MainWindow::RemoveTrayIcon() {
+    if (!hwnd_ || !tray_icon_added_) return;
+
+    NOTIFYICONDATAW nid{};
+    nid.cbSize = sizeof(NOTIFYICONDATAW);
+    nid.hWnd   = hwnd_;
+    nid.uID    = ID_TRAY_ICON;
+    Shell_NotifyIconW(NIM_DELETE, &nid);
+    tray_icon_added_ = false;
+}
+
+void MainWindow::HideToTray() {
+    if (!hwnd_) return;
+    AddTrayIcon();
+    ShowWindow(hwnd_, SW_HIDE);
+    if (logger_) {
+        logger_->Info("Minimized to Windows system tray.");
+    }
+}
+
+void MainWindow::RestoreFromTray() {
+    if (!hwnd_) return;
+    RemoveTrayIcon();
+    ShowWindow(hwnd_, SW_RESTORE);
+    SetForegroundWindow(hwnd_);
+    Render();
+}
+
+void MainWindow::ShowTrayContextMenu() {
+    if (!hwnd_) return;
+    HMENU hMenu = CreatePopupMenu();
+    if (!hMenu) return;
+
+    bool running = core_engine_ ? core_engine_->GetStateManager().IsRunning() : is_running_;
+    AppendMenuW(hMenu, MF_STRING, ID_TRAY_SHOW, L"Open AudioStream Server");
+    AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(hMenu, MF_STRING | (running ? MF_GRAYED : MF_ENABLED), ID_TRAY_START, L"Start Streaming");
+    AppendMenuW(hMenu, MF_STRING | (running ? MF_ENABLED : MF_GRAYED), ID_TRAY_STOP, L"Stop Streaming");
+    AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(hMenu, MF_STRING, ID_TRAY_EXIT, L"Exit");
+    SetMenuDefaultItem(hMenu, ID_TRAY_SHOW, FALSE);
+
+    POINT pt{};
+    GetCursorPos(&pt);
+    SetForegroundWindow(hwnd_);
+    TrackPopupMenu(hMenu, TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, pt.x, pt.y, 0, hwnd_, nullptr);
+    PostMessageW(hwnd_, WM_NULL, 0, 0);
+    DestroyMenu(hMenu);
 }
 
 void MainWindow::Show(int nCmdShow) {
@@ -151,12 +249,32 @@ bool MainWindow::ProcessMessages() {
 }
 
 void MainWindow::AppendLog(std::string_view message) {
-    if (!hwnd_log_box_) return;
+    if (!hwnd_log_box_ || message.empty()) return;
     std::wstring wmsg = utils::ToWideString(message) + L"\r\n";
     int len = GetWindowTextLengthW(hwnd_log_box_);
+    if (len > 60000) {
+        // Trim oldest half of buffer to keep Diagnostics Console responsive
+        SendMessageW(hwnd_log_box_, EM_SETSEL, 0, len / 2);
+        SendMessageW(hwnd_log_box_, EM_REPLACESEL, FALSE, reinterpret_cast<LPARAM>(L""));
+        len = GetWindowTextLengthW(hwnd_log_box_);
+    }
     SendMessageW(hwnd_log_box_, EM_SETSEL, len, len);
     SendMessageW(hwnd_log_box_, EM_REPLACESEL, FALSE, reinterpret_cast<LPARAM>(wmsg.c_str()));
     SendMessageW(hwnd_log_box_, WM_VSCROLL, SB_BOTTOM, 0);
+}
+
+void MainWindow::FlushLoggerToConsole() {
+    if (!logger_ || !hwnd_log_box_) return;
+    std::vector<std::string> lines;
+    logger_->DrainUiLogs(lines);
+    if (lines.empty()) return;
+
+    std::string combined;
+    for (size_t i = 0; i < lines.size(); ++i) {
+        if (i > 0) combined += "\r\n";
+        combined += lines[i];
+    }
+    AppendLog(combined);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -302,7 +420,7 @@ void MainWindow::SetupLayout() {
     constexpr float GAP  = 14.f;
 
     bool debugMode = config_ ? config_->GetConfig().audio_debug : false;
-    float CARD_H   = debugMode ? 245.f : 210.f;
+    float CARD_H   = debugMode ? 255.f : 225.f;
 
     float cardTop = TB_H + 12.f;
     float cardBot = cardTop + CARD_H;
@@ -341,6 +459,11 @@ void MainWindow::SetupLayout() {
     btn_settings_.rect    = D2D1::RectF(btnSettingsLeft, BY, btnSettingsLeft + BW1, BY + BH);
     btn_settings_.label   = L"\u2699  Settings";
     btn_settings_.enabled = true;
+
+    // Refresh button at top-right of System Status card header
+    btn_refresh_.rect    = D2D1::RectF(cardLeft1 + cardWidth - 96.f, cardTop + 10.f, cardLeft1 + cardWidth - 14.f, cardTop + 32.f);
+    btn_refresh_.label   = L"\u21BB Refresh";
+    btn_refresh_.enabled = true;
 
     // Log Card and textbox bounds (below 2 cards)
     float labelY     = cardBot + 12.f;
@@ -438,7 +561,7 @@ void MainWindow::Render() {
     constexpr float GAP    = 14.f;
 
     bool debugMode = config_ ? config_->GetConfig().audio_debug : false;
-    float CARD_H   = debugMode ? 245.f : 210.f;
+    float CARD_H   = debugMode ? 255.f : 225.f;
 
     float cardTop = TB_H + 12.f;
     float cardBot = cardTop + CARD_H;
@@ -455,6 +578,7 @@ void MainWindow::Render() {
     DrawButton(btn_start_);
     DrawButton(btn_stop_);
     DrawButton(btn_settings_);
+    DrawButton(btn_refresh_);
 
     DrawLogSection(W, H);
     DrawFooter(W, H);
@@ -502,18 +626,21 @@ void MainWindow::DrawStatusCard(const D2D1_RECT_F& r) {
     float y = r.top;
 
     ui_->DrawLabel(L"System Status",
-                   D2D1::RectF(x, y + 14.f, r.right - 10.f, y + 34.f),
+                   D2D1::RectF(x, y + 14.f, r.right - 102.f, y + 34.f),
                    tf_header_.Get(), Theme::Text());
     ui_->DrawHSeparator(x, r.right - 16.f, y + 38.f);
 
-    std::wstring stateStr = L"Idle";
+    std::wstring stateStr      = L"Idle";
+    std::wstring modeStr       = L"USB Direct (No Network)";
     std::wstring serverAddrStr = L"127.0.0.1:5000";
-    std::wstring clientsStr = L"0 connected";
-    std::wstring bandwidthStr = L"0.0 kbps (0 pps)";
-    std::wstring queueStr = L"A:0 | E:0 | N:0";
-    std::wstring uptimeStr = L"00:00:00";
-    std::wstring memoryStr = L"0.00 MB";
+    std::wstring usbDevNameStr = L"None";
+    std::wstring usbInfoStr    = L"Connect phone via USB + USB Debugging";
+    std::wstring clientsStr    = L"0 connected";
+    std::wstring bandwidthStr  = L"0.0 kbps (0 pps)";
+    std::wstring uptimeStr     = L"00:00:00";
     bool running = false;
+    bool usbConnected = false;
+    bool usbOnlyMode = true;
 
     if (core_engine_) {
         const auto& dm = core_engine_->GetDiagnosticsManager();
@@ -523,26 +650,34 @@ void MainWindow::DrawStatusCard(const D2D1_RECT_F& r) {
         running = (info.app_state == "Running");
 
         if (auto ae = core_engine_->GetAudioEngine()) {
+            std::string tMode = ae->GetTransportMode();
+            usbOnlyMode = (tMode == "usb");
+
+            if (usbOnlyMode) {
+                modeStr = L"USB Direct Only (ADB)";
+            } else if (tMode == "udp") {
+                modeStr = L"UDP Network Only";
+            } else {
+                modeStr = L"USB Direct + UDP";
+            }
+
             std::string ip = ae->GetServerIPAddress();
             uint16_t port = ae->GetNetworkPort();
             serverAddrStr = utils::ToWideString(ip + ":" + std::to_string(port));
 
+            usbConnected  = ae->HasAuthorizedUsbDevice();
+            usbDevNameStr = utils::ToWideString(ae->GetUsbDeviceDisplayName());
+            usbInfoStr    = utils::ToWideString(ae->GetUsbDeviceDetailsText());
+
             auto netStats = ae->GetNetworkStatistics();
             if (netStats) {
-                clientsStr = std::to_wstring(netStats->GetConnectedClients()) + L" connected";
+                size_t totalClients = netStats->GetConnectedClients();
+                clientsStr = std::to_wstring(totalClients) + (usbOnlyMode ? L" USB client(s)" : L" connected");
 
                 wchar_t bwBuf[64];
                 swprintf_s(bwBuf, L"%.1f kbps (%.0f pps)", netStats->GetBitrateKbps(), netStats->GetPacketRatePps());
                 bandwidthStr = bwBuf;
             }
-
-            size_t audioQ = ae->GetRingBuffer() ? ae->GetRingBuffer()->GetSize() : 0;
-            size_t encQ   = ae->GetEncodedPacketQueue() ? ae->GetEncodedPacketQueue()->GetSize() : 0;
-            size_t netQ   = ae->GetPipelineStatistics() ? ae->GetPipelineStatistics()->GetQueueSize() : 0;
-
-            wchar_t qBuf[64];
-            swprintf_s(qBuf, L"AQ:%zu | EQ:%zu | NQ:%zu", audioQ, encQ, netQ);
-            queueStr = qBuf;
         }
 
         if (running && session_start_time_.time_since_epoch().count() > 0) {
@@ -557,36 +692,49 @@ void MainWindow::DrawStatusCard(const D2D1_RECT_F& r) {
         } else {
             uptimeStr = L"00:00:00";
         }
-
-        // Format memory: MB with 2 decimal places
-        double memMB = static_cast<double>(info.memory_usage_bytes) / (1024.0 * 1024.0);
-        wchar_t memBuf[32];
-        swprintf_s(memBuf, L"%.2f MB", memMB);
-        memoryStr = memBuf;
     } else {
         running = is_running_;
     }
 
-    ui_->DrawStatusBadge(D2D1::RectF(x, y + 46.f, x + 110.f, y + 68.f),
+    ui_->DrawStatusBadge(D2D1::RectF(x, y + 44.f, x + 106.f, y + 66.f),
                          stateStr,
                          running);
 
+    // Secondary pill badge showing live PC <-> USB Phone link state
+    std::wstring usbBadgeText = usbConnected ? L"USB Linked" : L"No USB";
+    ui_->DrawStatusBadge(D2D1::RectF(x + 114.f, y + 44.f, r.right - 16.f, y + 66.f),
+                         usbBadgeText,
+                         usbConnected);
+
     struct Row { std::wstring label; std::wstring value; };
-    Row rows[] = {
-        {L"Address",   serverAddrStr},
-        {L"Bandwidth", bandwidthStr},
-        {L"Clients",   clientsStr},
-        {L"Uptime",    uptimeStr},
-    };
-    float rowY = y + 76.f;
+    std::vector<Row> rows;
+    if (usbOnlyMode) {
+        rows = {
+            {L"Mode",    modeStr},
+            {L"Device",  usbDevNameStr},
+            {L"USB Info",usbInfoStr},
+            {L"Stream",  clientsStr + L" | " + bandwidthStr},
+            {L"Uptime",  uptimeStr},
+        };
+    } else {
+        rows = {
+            {L"Address", serverAddrStr},
+            {L"Device",  usbDevNameStr},
+            {L"USB Info",usbInfoStr},
+            {L"Stream",  clientsStr + L" | " + bandwidthStr},
+            {L"Uptime",  uptimeStr},
+        };
+    }
+
+    float rowY = y + 72.f;
     for (auto& row : rows) {
         ui_->DrawLabel(row.label,
-                       D2D1::RectF(x, rowY, x + 70.f, rowY + 20.f),
+                       D2D1::RectF(x, rowY, x + 64.f, rowY + 18.f),
                        tf_label_.Get(), Theme::TextMuted());
         ui_->DrawLabel(row.value,
-                       D2D1::RectF(x + 74.f, rowY, r.right - 10.f, rowY + 20.f),
+                       D2D1::RectF(x + 68.f, rowY, r.right - 10.f, rowY + 18.f),
                        tf_label_.Get(), Theme::Text());
-        rowY += 22.f;
+        rowY += 19.f;
     }
 }
 
@@ -622,76 +770,87 @@ void MainWindow::DrawAudioCard(const D2D1_RECT_F& r) {
             lastFpsCalcTime = now;
         }
 
-        double capFps  = stats ? stats->GetFps() : 0.0;
-        double pipeFps = pipeStats ? pipeStats->GetFps() : 0.0;
-        double encFps  = encStats ? encStats->GetFps() : 0.0;
-        double sendFps = netStats ? netStats->GetPacketRatePps() : 0.0;
-
-        wchar_t fpsBuf[64];
-        swprintf_s(fpsBuf, L"%.2f fps", capFps);
-        rows.push_back({L"Capture FPS", fpsBuf});
-
-        swprintf_s(fpsBuf, L"%.2f fps", pipeFps);
-        rows.push_back({L"Pipeline FPS", fpsBuf});
-
-        swprintf_s(fpsBuf, L"%.2f fps", encFps);
-        rows.push_back({L"Encoder FPS", fpsBuf});
-
-        swprintf_s(fpsBuf, L"%.2f pps", sendFps);
-        rows.push_back({L"Sender FPS", fpsBuf});
-
         if (debugMode) {
+            double capFps  = stats ? stats->GetFps() : 0.0;
+            double pipeFps = pipeStats ? pipeStats->GetFps() : 0.0;
+            double encFps  = encStats ? encStats->GetFps() : 0.0;
+            double sendFps = netStats ? netStats->GetPacketRatePps() : 0.0;
+
+            wchar_t fpsBuf[64];
+            swprintf_s(fpsBuf, L"%.2f fps", capFps);
+            rows.push_back({L"Capture FPS", fpsBuf});
+
+            swprintf_s(fpsBuf, L"%.2f fps", pipeFps);
+            rows.push_back({L"Pipeline FPS", fpsBuf});
+
+            swprintf_s(fpsBuf, L"%.2f fps", encFps);
+            rows.push_back({L"Encoder FPS", fpsBuf});
+
+            swprintf_s(fpsBuf, L"%.2f pps", sendFps);
+            rows.push_back({L"Sender PPS", fpsBuf});
+
             uint64_t captured = stats ? stats->GetFramesCaptured() : 0;
             uint64_t silent   = stats ? stats->GetSilentFrames() : 0;
             wchar_t capBuf[64];
-            swprintf_s(capBuf, L"%llu frames (%llu silent)", captured, silent);
-            rows.push_back({L"Captured Frames", capBuf});
+            swprintf_s(capBuf, L"%llu (%llu silent)", captured, silent);
+            rows.push_back({L"Frames", capBuf});
 
             size_t rbSize = ae->GetRingBuffer() ? ae->GetRingBuffer()->GetSize() : 0;
             size_t rbCap  = ae->GetRingBuffer() ? ae->GetRingBuffer()->GetCapacity() : 0;
             wchar_t rbBuf[64];
             swprintf_s(rbBuf, L"%zu / %zu frames", rbSize, rbCap);
             rows.push_back({L"Ring Buffer", rbBuf});
-        }
-    } else {
-        std::wstring deviceStr = L"Speakers (Default)";
-        std::wstring formatStr = L"48 kHz, 2 ch, 32-bit Float";
-        std::wstring codecStr  = L"Opus 192 kbps";
-        std::wstring stateStr  = L"Idle";
-        std::wstring healthStr = L"Healthy";
 
-        if (core_engine_ && core_engine_->GetAudioEngine()) {
-            auto ae = core_engine_->GetAudioEngine();
-            stateStr = ae->IsCapturing() ? L"Capturing" : L"Idle";
-            
-            auto stats = ae->GetStatistics();
-            if (stats && !stats->GetDeviceName().empty()) {
+            auto diag = core_engine_->GetDiagnosticsManager().GetDiagnostics();
+            wchar_t sysBuf[64];
+            swprintf_s(sysBuf, L"%.1f%% CPU | %.1f MB", diag.cpu_usage_percent,
+                       static_cast<double>(diag.memory_usage_bytes) / (1024.0 * 1024.0));
+            rows.push_back({L"Resources", sysBuf});
+        } else {
+            std::wstring deviceStr = L"Speakers (Default)";
+            std::wstring formatStr = L"48000 Hz, 2 ch, 32-bit Float";
+            std::wstring codecStr  = L"Opus 192 kbps";
+            std::wstring stateStr  = ae->IsCapturing() ? L"Capturing" : L"Idle";
+
+            if (stats && !stats->GetDeviceName().empty() && stats->GetDeviceName() != L"None") {
                 deviceStr = stats->GetDeviceName();
             }
-
-            auto encStats = ae->GetEncoderStatistics();
-            if (encStats) {
-                codecStr = L"Opus " + std::to_wstring(encStats->GetCurrentBitrate() / 1000) + L" kbps";
+            int bitrateKbps = config_ ? (config_->GetConfig().encoder.bitrate / 1000) : 192;
+            if (encStats && ae->IsCapturing()) {
+                bitrateKbps = encStats->GetCurrentBitrate() / 1000;
             }
-            
+            codecStr = L"Opus " + std::to_wstring(bitrateKbps) + L" kbps";
+
             auto fmt = ae->GetCaptureFormat();
             if (fmt.sample_rate > 0) {
                 formatStr = fmt.GetFormatString();
             }
-        }
 
+            double sendPps = netStats ? netStats->GetPacketRatePps() : 0.0;
+            wchar_t rateBuf[64];
+            swprintf_s(rateBuf, L"%.0f pps (Cap %.0f fps)", sendPps, stats ? stats->GetFps() : 0.0);
+
+            rows = {
+                {L"Device", deviceStr},
+                {L"Format", formatStr},
+                {L"Codec",  codecStr},
+                {L"State",  stateStr},
+                {L"Stream", rateBuf},
+            };
+        }
+    } else {
         rows = {
-            {L"Device",   deviceStr},
-            {L"Format",   formatStr},
-            {L"Codec",    codecStr},
-            {L"State",    stateStr},
-            {L"Pipeline", healthStr},
+            {L"Device",   L"Speakers (Default)"},
+            {L"Format",   L"48 kHz, 2 ch, 32-bit Float"},
+            {L"Codec",    L"Opus 192 kbps"},
+            {L"State",    L"Idle"},
+            {L"Pipeline", L"Healthy"},
         };
     }
 
     float rowY = y + 44.f;
     float rowHeight = debugMode ? 20.f : 24.f;
-    float labelWidth = debugMode ? 115.f : 70.f;
+    float labelWidth = debugMode ? 105.f : 66.f;
 
     for (const auto& [label, value] : rows) {
         ui_->DrawLabel(label,
@@ -743,7 +902,7 @@ void MainWindow::DrawLogSection(float W, float H) {
     constexpr float TB_H = 44.f;
 
     bool debugMode = config_ ? config_->GetConfig().audio_debug : false;
-    float CARD_H   = debugMode ? 245.f : 210.f;
+    float CARD_H   = debugMode ? 255.f : 225.f;
 
     float cardBotCards = TB_H + 12.f + CARD_H;
     float labelY       = cardBotCards + 12.f;
@@ -781,8 +940,9 @@ void MainWindow::DrawFooter(float W, float H) {
                    DWRITE_TEXT_ALIGNMENT_LEADING,
                    DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
 
-    D2D1_COLOR_F sc = is_running_ ? Theme::SUCCESS : Theme::TextMuted();
-    ui_->DrawLabel(is_running_ ? L"\u25CF Streaming" : L"\u25CB Idle",
+    bool running = core_engine_ ? core_engine_->GetStateManager().IsRunning() : is_running_;
+    D2D1_COLOR_F sc = running ? Theme::SUCCESS : Theme::TextMuted();
+    ui_->DrawLabel(running ? L"\u25CF Streaming" : L"\u25CB Idle",
                    D2D1::RectF(W / 2.f, footerY, W - 16.f, H),
                    tf_label_.Get(), sc,
                    DWRITE_TEXT_ALIGNMENT_TRAILING,
@@ -848,14 +1008,70 @@ LRESULT MainWindow::WndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
             SetTimer(hwnd, 1, 500, nullptr); // Ticks every 500ms for live diagnostics (uptime, memory, etc.)
             return 0;
 
+        case WM_APP_DRAIN_LOGS:
+            FlushLoggerToConsole();
+            return 0;
+
+        case WM_APP_TRAYICON:
+            if (lParam == WM_LBUTTONUP || lParam == WM_LBUTTONDBLCLK) {
+                RestoreFromTray();
+            } else if (lParam == WM_RBUTTONUP || lParam == WM_CONTEXTMENU) {
+                ShowTrayContextMenu();
+            }
+            return 0;
+
+        case WM_COMMAND:
+            switch (LOWORD(wParam)) {
+                case ID_TRAY_SHOW:
+                    RestoreFromTray();
+                    return 0;
+                case ID_TRAY_START:
+                    ButtonActionRegistry::Get().Dispatch(ButtonId::Start);
+                    return 0;
+                case ID_TRAY_STOP:
+                    ButtonActionRegistry::Get().Dispatch(ButtonId::Stop);
+                    return 0;
+                case ID_TRAY_EXIT:
+                    RemoveTrayIcon();
+                    PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                    return 0;
+            }
+            break;
+
+        case WM_SYSCOMMAND:
+            if ((wParam & 0xFFF0) == SC_MINIMIZE &&
+                config_ && config_->GetConfig().minimize_to_tray) {
+                HideToTray();
+                return 0;
+            }
+            break;
+
         case WM_TIMER:
             if (wParam == 1) {
-                InvalidateRect(hwnd, nullptr, FALSE); // Force window repaint without erasing background to avoid flickering
+                FlushLoggerToConsole();
+                if (core_engine_ && core_engine_->GetAudioEngine()) {
+                    auto ae = core_engine_->GetAudioEngine();
+                    std::string usbSummary = ae->GetUsbStatusSummary() + " | " + ae->GetUsbDeviceDetailsText();
+                    if (usbSummary != last_usb_ui_status_) {
+                        last_usb_ui_status_ = usbSummary;
+                    }
+                }
+                if (IsWindowVisible(hwnd)) {
+                    InvalidateRect(hwnd, nullptr, FALSE); // Force window repaint without erasing background to avoid flickering
+                }
             }
             return 0;
 
         case WM_SIZE:
-            ResizeSwapChain(LOWORD(lParam), HIWORD(lParam));
+            if (wParam == SIZE_MINIMIZED) {
+                if (config_ && config_->GetConfig().minimize_to_tray) {
+                    HideToTray();
+                }
+                return 0;
+            }
+            if (LOWORD(lParam) > 0 && HIWORD(lParam) > 0) {
+                ResizeSwapChain(LOWORD(lParam), HIWORD(lParam));
+            }
             return 0;
 
         case WM_PAINT: {
@@ -895,9 +1111,21 @@ LRESULT MainWindow::WndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
         }
 
         case WM_DESTROY:
+            RemoveTrayIcon();
+            if (logger_) {
+                logger_->SetUiNotifyCallback(nullptr);
+            }
             KillTimer(hwnd, 1);
             PostQuitMessage(0);
             return 0;
+
+        default:
+            if (wm_taskbar_created_ != 0 && uMsg == wm_taskbar_created_ && tray_icon_added_) {
+                tray_icon_added_ = false;
+                AddTrayIcon();
+                return 0;
+            }
+            break;
     }
     return DefWindowProcW(hwnd, uMsg, wParam, lParam);
 }
@@ -926,7 +1154,7 @@ void MainWindow::OnMouseMove(int x, int y) {
         if (prev != btn.state) dirty = true;
     };
 
-    hover(btn_start_); hover(btn_stop_); hover(btn_settings_);
+    hover(btn_start_); hover(btn_stop_); hover(btn_settings_); hover(btn_refresh_);
     hover(btn_start_cap_); hover(btn_stop_cap_);
     hover(btn_close_); hover(btn_minimize_);
     if (dirty) Render();
@@ -944,7 +1172,7 @@ void MainWindow::OnLButtonDown(int x, int y) {
         }
     };
 
-    press(btn_start_); press(btn_stop_); press(btn_settings_);
+    press(btn_start_); press(btn_stop_); press(btn_settings_); press(btn_refresh_);
     press(btn_start_cap_); press(btn_stop_cap_);
     press(btn_close_); press(btn_minimize_);
     if (dirty) Render();
@@ -956,6 +1184,7 @@ void MainWindow::OnLButtonUp(int x, int y) {
     bool startClicked    = false;
     bool stopClicked     = false;
     bool settingsClicked = false;
+    bool refreshClicked  = false;
     bool startCapClicked = false;
     bool stopCapClicked  = false;
     bool closeClicked    = false;
@@ -978,6 +1207,7 @@ void MainWindow::OnLButtonUp(int x, int y) {
     release(btn_start_,     startClicked);
     release(btn_stop_,      stopClicked);
     release(btn_settings_,  settingsClicked);
+    release(btn_refresh_,   refreshClicked);
     release(btn_start_cap_, startCapClicked);
     release(btn_stop_cap_,  stopCapClicked);
     release(btn_close_,     closeClicked);
@@ -990,6 +1220,7 @@ void MainWindow::OnLButtonUp(int x, int y) {
     if (startClicked)    reg.Dispatch(ButtonId::Start);
     if (stopClicked)     reg.Dispatch(ButtonId::Stop);
     if (settingsClicked) reg.Dispatch(ButtonId::Settings);
+    if (refreshClicked)  reg.Dispatch(ButtonId::Refresh);
     if (startCapClicked) reg.Dispatch(ButtonId::StartCapture);
     if (stopCapClicked)  reg.Dispatch(ButtonId::StopCapture);
     if (closeClicked)    reg.Dispatch(ButtonId::Close);
@@ -1007,7 +1238,7 @@ void MainWindow::OnMouseLeave() {
         }
     };
 
-    reset(btn_start_); reset(btn_stop_); reset(btn_settings_);
+    reset(btn_start_); reset(btn_stop_); reset(btn_settings_); reset(btn_refresh_);
     reset(btn_start_cap_); reset(btn_stop_cap_);
     reset(btn_close_); reset(btn_minimize_);
     if (dirty) Render();
@@ -1031,7 +1262,11 @@ void MainWindow::RegisterActions() {
 
     // ── Minimize ─────────────────────────────────────────────────────────────
     reg.Register(ButtonId::Minimize, [this] {
-        ShowWindow(hwnd_, SW_MINIMIZE);
+        if (config_ && config_->GetConfig().minimize_to_tray) {
+            HideToTray();
+        } else {
+            ShowWindow(hwnd_, SW_MINIMIZE);
+        }
     });
 
     // ── Start streaming ───────────────────────────────────────────────────────
@@ -1050,11 +1285,23 @@ void MainWindow::RegisterActions() {
             btn_stop_.enabled  = true;
             btn_start_.state   = ButtonState::Normal;
             btn_stop_.state    = ButtonState::Normal;
-            std::string msg = "AudioStream Server & UDP network streaming pipeline started.";
-            if (logger_) logger_->Info(msg);
-            AppendLog("[INFO]  " + msg);
+            std::string msg = (core_engine_ && core_engine_->GetAudioEngine() &&
+                               core_engine_->GetAudioEngine()->GetTransportMode() == "usb")
+                ? "AudioStream Server started in USB Direct Only mode (no network/LAN server)."
+                : "AudioStream Server & streaming pipeline started.";
+            if (logger_) {
+                logger_->Info(msg);
+                FlushLoggerToConsole();
+            } else {
+                AppendLog("[INFO]  " + msg);
+            }
         } else {
-            AppendLog("[ERROR] Failed to start AudioStream Server & streaming pipeline.");
+            if (logger_) {
+                logger_->Error("Failed to start AudioStream Server & streaming pipeline.");
+                FlushLoggerToConsole();
+            } else {
+                AppendLog("[ERROR] Failed to start AudioStream Server & streaming pipeline.");
+            }
         }
         SetupLayout();
         Render();
@@ -1076,8 +1323,12 @@ void MainWindow::RegisterActions() {
         btn_start_.state   = ButtonState::Normal;
         btn_stop_.state    = ButtonState::Normal;
         std::string msg = "AudioStream Server & streaming pipeline stopped.";
-        if (logger_) logger_->Info(msg);
-        AppendLog("[INFO]  " + msg);
+        if (logger_) {
+            logger_->Info(msg);
+            FlushLoggerToConsole();
+        } else {
+            AppendLog("[INFO]  " + msg);
+        }
         SetupLayout();
         Render();
     });
@@ -1091,6 +1342,27 @@ void MainWindow::RegisterActions() {
             SetupLayout();
             Render();
         }
+    });
+
+    // ── Refresh USB & Status ──────────────────────────────────────────────────
+    reg.Register(ButtonId::Refresh, [this] {
+        if (core_engine_ && core_engine_->GetAudioEngine()) {
+            auto ae = core_engine_->GetAudioEngine();
+            ae->RefreshUsbStatus();
+            std::string summary = ae->GetUsbStatusSummary();
+            std::string details = ae->GetUsbDeviceDetailsText();
+            last_usb_ui_status_ = summary + " | " + details;
+            if (logger_) {
+                logger_->Info("[USB] Refreshed: " + summary + " (" + details + ")");
+                FlushLoggerToConsole();
+            } else {
+                AppendLog("[USB]   Refreshed: " + summary + " (" + details + ")");
+            }
+        } else {
+            AppendLog("[INFO]  Status refreshed.");
+        }
+        SetupLayout();
+        Render();
     });
 
     // ── Start Capture ─────────────────────────────────────────────────────────

@@ -53,10 +53,11 @@ public:
 private:
     void WorkerThreadLoop(std::shared_ptr<processing::AudioFrameQueue> pcmQueue);
 
-    std::shared_ptr<logger::Logger>    logger_;
-    std::shared_ptr<EncoderStatistics> stats_;
-    std::shared_ptr<PacketQueue>       packet_queue_;
-    std::unique_ptr<OpusEncoderWrapper> encoder_wrapper_;
+    std::shared_ptr<logger::Logger>             logger_;
+    std::shared_ptr<EncoderStatistics>          stats_;
+    std::shared_ptr<PacketQueue>                packet_queue_;
+    std::shared_ptr<processing::AudioFrameQueue> active_pcm_queue_;
+    std::unique_ptr<OpusEncoderWrapper>         encoder_wrapper_;
 
     AudioFormat                        active_format_;
     core::EncoderConfig                active_config_;

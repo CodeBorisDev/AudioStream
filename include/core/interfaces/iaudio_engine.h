@@ -44,6 +44,16 @@ public:
     virtual std::string GetServerIPAddress() const = 0;
     virtual uint16_t GetNetworkPort() const = 0;
 
+    virtual std::string GetTransportMode() const = 0;
+    virtual bool IsUsbEnabled() const = 0;
+    virtual bool HasAuthorizedUsbDevice() const = 0;
+    virtual uint16_t GetUsbPort() const = 0;
+    virtual size_t GetUsbClientCount() const = 0;
+    virtual std::string GetUsbStatusSummary() const = 0;
+    virtual std::string GetUsbDeviceDisplayName() const = 0;
+    virtual std::string GetUsbDeviceDetailsText() const = 0;
+    virtual void RefreshUsbStatus() = 0;
+
     virtual audio::AudioFormat GetCaptureFormat() const = 0;
     virtual std::shared_ptr<audio::RingBuffer> GetRingBuffer() const = 0;
     virtual std::vector<audio::AudioDeviceInfo> EnumerateDevices() = 0;

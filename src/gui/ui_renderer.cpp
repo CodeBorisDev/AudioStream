@@ -66,8 +66,20 @@ void UIRenderer::DrawLabel(std::wstring_view text, const D2D1_RECT_F& rect,
                             DWRITE_PARAGRAPH_ALIGNMENT va) {
     format->SetTextAlignment(halign);
     format->SetParagraphAlignment(va);
+    format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+
+    DWRITE_TRIMMING trimming{};
+    trimming.granularity = DWRITE_TRIMMING_GRANULARITY_CHARACTER;
+    Microsoft::WRL::ComPtr<IDWriteInlineObject> ellipsis;
+    if (dw_ && SUCCEEDED(dw_->CreateEllipsisTrimmingSign(format, &ellipsis))) {
+        format->SetTrimming(&trimming, ellipsis.Get());
+    } else {
+        format->SetTrimming(&trimming, nullptr);
+    }
+
     ctx_->DrawText(text.data(), static_cast<UINT32>(text.length()),
-                   format, rect, GetBrush(color).Get());
+                   format, rect, GetBrush(color).Get(),
+                   D2D1_DRAW_TEXT_OPTIONS_CLIP);
 }
 
 // ── Status badge (pill with dot) ─────────────────────────────────────────────

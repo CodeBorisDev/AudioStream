@@ -19,30 +19,87 @@ Logger::~Logger() {
     }
 }
 
-void Logger::Log(core::LogLevel level, std::string_view message) {
+void Logger::SetMinLevel(core::LogLevel level) {
     std::lock_guard<std::mutex> lock(mutex_);
-    
-    // Rotate file if date has rolled over
-    RotateLogIfNeeded();
+    min_level_ = level;
+}
 
-    std::string timestamp = utils::GetCurrentTimeString();
-    std::string date_str = utils::GetCurrentDateString();
-    std::string level_str = LevelToString(level);
-
-    // Format: [2026-07-15 21:40:21.123] [INFO] Message
-    std::string log_entry = "[" + date_str + " " + timestamp + "] [" + level_str + "] " + std::string(message) + "\n";
-
-    // Console output
-    if (level == core::LogLevel::ERROR_LEVEL) {
-        std::cerr << log_entry;
+void Logger::SetMinLevelFromString(std::string_view level) {
+    if (level == "DEBUG" || level == "debug") {
+        SetMinLevel(core::LogLevel::DEBUG_LEVEL);
+    } else if (level == "WARNING" || level == "WARN" || level == "warning" || level == "warn") {
+        SetMinLevel(core::LogLevel::WARNING_LEVEL);
+    } else if (level == "ERROR" || level == "error") {
+        SetMinLevel(core::LogLevel::ERROR_LEVEL);
     } else {
-        std::cout << log_entry;
+        SetMinLevel(core::LogLevel::INFO_LEVEL);
+    }
+}
+
+core::LogLevel Logger::GetMinLevel() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return min_level_;
+}
+
+void Logger::SetUiNotifyCallback(std::function<void()> callback) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    ui_notify_cb_ = std::move(callback);
+}
+
+void Logger::DrainUiLogs(std::vector<std::string>& outLogs) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (pending_ui_logs_.empty()) return;
+    outLogs.insert(outLogs.end(),
+                   std::make_move_iterator(pending_ui_logs_.begin()),
+                   std::make_move_iterator(pending_ui_logs_.end()));
+    pending_ui_logs_.clear();
+}
+
+void Logger::Log(core::LogLevel level, std::string_view message) {
+    std::function<void()> notifyCb;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (static_cast<int>(level) < static_cast<int>(min_level_)) {
+            return;
+        }
+        
+        // Rotate file if date has rolled over
+        RotateLogIfNeeded();
+
+        std::string timestamp = utils::GetCurrentTimeString();
+        std::string date_str  = utils::GetCurrentDateString();
+        std::string level_str = LevelToString(level);
+
+        // Format for file/stdout: [2026-07-15 21:40:21.123] [INFO] Message
+        std::string log_entry = "[" + date_str + " " + timestamp + "] [" + level_str + "] " + std::string(message) + "\n";
+
+        // Console output (when attached to a debugger/CLI)
+        if (level == core::LogLevel::ERROR_LEVEL) {
+            std::cerr << log_entry;
+        } else {
+            std::cout << log_entry;
+        }
+
+        // File output
+        if (log_file_.is_open()) {
+            log_file_ << log_entry;
+            log_file_.flush();
+        }
+
+        // Buffer compact line for GUI Diagnostics Console
+        std::string ui_entry = "[" + timestamp + "] [" + level_str + "] " + std::string(message);
+        if (pending_ui_logs_.size() >= 500) {
+            pending_ui_logs_.erase(pending_ui_logs_.begin());
+        }
+        bool shouldNotify = pending_ui_logs_.empty();
+        pending_ui_logs_.push_back(std::move(ui_entry));
+        if (shouldNotify && ui_notify_cb_) {
+            notifyCb = ui_notify_cb_;
+        }
     }
 
-    // File output
-    if (log_file_.is_open()) {
-        log_file_ << log_entry;
-        log_file_.flush();
+    if (notifyCb) {
+        notifyCb();
     }
 }
 

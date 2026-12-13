@@ -17,7 +17,9 @@ AudioEngine::AudioEngine(std::shared_ptr<logger::Logger> logger)
     capture_session_   = std::make_shared<CaptureSession>(logger_, ring_buffer_, statistics_);
     pipeline_          = std::make_shared<processing::AudioPipeline>(logger_);
     encoder_worker_    = std::make_shared<encoder::EncoderWorker>(logger_);
+    usb_bridge_        = std::make_shared<network::UsbDeviceBridge>(logger_);
     streaming_manager_ = std::make_shared<network::StreamingManager>(logger_);
+    streaming_manager_->SetUsbDeviceBridge(usb_bridge_);
 }
 
 AudioEngine::~AudioEngine() {
@@ -51,6 +53,11 @@ bool AudioEngine::Initialize() {
             StartCapture();
         }
     });
+
+    if (usb_bridge_) {
+        usb_bridge_->Initialize(usb_config_);
+        usb_bridge_->StartMonitor();
+    }
 
     initialized_ = true;
     if (logger_) {
@@ -93,10 +100,14 @@ bool AudioEngine::StartCapture() {
         }
     }
 
-    // 3. Initialize and start Opus Encoder Worker
+    // 3. Initialize and start Opus Encoder Worker using configured EncoderConfig
     if (encoder_worker_ && pipeline_) {
-        core::EncoderConfig encConfig{192000, 10, 10, true}; // Default 192kbps 10ms Opus Audio frame
-        encoder_worker_->Initialize(format, encConfig);
+        if (!encoder_worker_->Initialize(format, encoder_config_)) {
+            if (logger_) logger_->Error("[AudioEngine] Failed to initialize EncoderWorker.");
+            if (pipeline_) pipeline_->Stop();
+            capture_session_->Stop();
+            return false;
+        }
         if (!encoder_worker_->Start(pipeline_->GetOutputQueue())) {
             if (logger_) logger_->Error("[AudioEngine] Failed to start EncoderWorker thread.");
             if (pipeline_) pipeline_->Stop();
@@ -105,10 +116,9 @@ bool AudioEngine::StartCapture() {
         }
     }
 
-    // 4. Initialize and start Streaming Network Manager
+    // 4. Initialize and start Streaming Network Manager (UDP + USB Direct TCP) using configured settings
     if (streaming_manager_ && encoder_worker_) {
-        core::NetworkConfig netConfig{5000, "0.0.0.0", 8, 5000};
-        streaming_manager_->Initialize(netConfig);
+        streaming_manager_->Initialize(network_config_, usb_config_, server_name_);
         if (!streaming_manager_->Start(encoder_worker_->GetPacketQueue())) {
             if (logger_) logger_->Error("[AudioEngine] Failed to start StreamingManager threads.");
             if (encoder_worker_) encoder_worker_->Stop();
@@ -158,6 +168,9 @@ void AudioEngine::Shutdown() {
     if (!initialized_) return;
 
     StopCapture();
+    if (usb_bridge_) {
+        usb_bridge_->StopMonitor();
+    }
     device_manager_->Shutdown();
 
     initialized_ = false;
@@ -211,7 +224,46 @@ std::string AudioEngine::GetServerIPAddress() const {
 }
 
 uint16_t AudioEngine::GetNetworkPort() const {
-    return streaming_manager_ ? streaming_manager_->GetPort() : 5000;
+    return streaming_manager_ ? streaming_manager_->GetPort() : static_cast<uint16_t>(network_config_.port);
+}
+
+std::string AudioEngine::GetTransportMode() const {
+    return usb_config_.transport_mode;
+}
+
+bool AudioEngine::IsUsbEnabled() const {
+    return usb_config_.transport_mode != "udp" && usb_config_.enabled;
+}
+
+bool AudioEngine::HasAuthorizedUsbDevice() const {
+    return usb_bridge_ ? usb_bridge_->HasAuthorizedUsbDevice() : false;
+}
+
+uint16_t AudioEngine::GetUsbPort() const {
+    return streaming_manager_ ? streaming_manager_->GetUsbPort() : static_cast<uint16_t>(usb_config_.port);
+}
+
+size_t AudioEngine::GetUsbClientCount() const {
+    return streaming_manager_ ? streaming_manager_->GetUsbClientCount() : 0;
+}
+
+std::string AudioEngine::GetUsbStatusSummary() const {
+    if (usb_config_.transport_mode == "udp") return "Disabled (UDP Mode)";
+    return usb_bridge_ ? usb_bridge_->GetStatusSummary() : "Idle";
+}
+
+std::string AudioEngine::GetUsbDeviceDisplayName() const {
+    return usb_bridge_ ? usb_bridge_->GetDeviceDisplayName() : "None";
+}
+
+std::string AudioEngine::GetUsbDeviceDetailsText() const {
+    return usb_bridge_ ? usb_bridge_->GetDeviceDetailsText() : "No USB device detected";
+}
+
+void AudioEngine::RefreshUsbStatus() {
+    if (usb_bridge_) {
+        usb_bridge_->PollDevices();
+    }
 }
 
 AudioFormat AudioEngine::GetCaptureFormat() const {
@@ -242,6 +294,35 @@ bool AudioEngine::SelectDevice(const std::wstring& deviceId) {
 
 void AudioEngine::SetBufferSizeMs(int bufferSizeMs) {
     buffer_size_ms_ = bufferSizeMs;
+}
+
+void AudioEngine::SetEncoderConfig(const core::EncoderConfig& config) {
+    encoder_config_ = config;
+}
+
+void AudioEngine::SetNetworkConfig(const core::NetworkConfig& config) {
+    network_config_ = config;
+}
+
+void AudioEngine::SetUsbConfig(const core::UsbConfig& config) {
+    usb_config_ = config;
+    if (usb_bridge_) {
+        usb_bridge_->Initialize(usb_config_);
+    }
+}
+
+void AudioEngine::SetServerName(const std::string& serverName) {
+    if (!serverName.empty()) {
+        server_name_ = serverName;
+    }
+}
+
+bool AudioEngine::SetBitrateLive(int bitrateBps) {
+    encoder_config_.bitrate = bitrateBps;
+    if (encoder_worker_) {
+        return encoder_worker_->SetBitrate(bitrateBps);
+    }
+    return true;
 }
 
 } // namespace audiostream::audio

@@ -22,6 +22,8 @@ StreamingManager::StreamingManager(std::shared_ptr<logger::Logger> logger)
     socket_         = std::make_shared<UdpSocket>(logger_);
     client_manager_ = std::make_shared<ClientManager>(logger_);
     stats_          = std::make_shared<NetworkStatistics>();
+    tcp_usb_server_ = std::make_shared<TcpUsbServer>(logger_, stats_);
+    usb_bridge_     = std::make_shared<UsbDeviceBridge>(logger_);
     packet_sender_  = std::make_shared<PacketSender>(logger_, socket_, client_manager_, stats_);
 }
 
@@ -29,12 +31,34 @@ StreamingManager::~StreamingManager() {
     Shutdown();
 }
 
-bool StreamingManager::Initialize(const core::NetworkConfig& config) {
-    config_ = config;
+void StreamingManager::SetUsbDeviceBridge(std::shared_ptr<UsbDeviceBridge> bridge) {
+    if (bridge) {
+        usb_bridge_ = std::move(bridge);
+    }
+}
+
+bool StreamingManager::Initialize(const core::NetworkConfig& config,
+                                  const core::UsbConfig&     usbConfig,
+                                  const std::string&         serverName) {
+    config_      = config;
+    usb_config_  = usbConfig;
+    server_name_ = serverName.empty() ? "AudioStream Server" : serverName;
     state_.store(NetworkState::Idle);
 
+    if (usb_bridge_) {
+        usb_bridge_->Initialize(usb_config_);
+    }
+
     if (logger_) {
-        logger_->Info("[StreamingManager] Initialized with port " + std::to_string(config.port));
+        if (usb_config_.transport_mode == "usb") {
+            logger_->Info("[StreamingManager] Initialized in USB-Only mode (network/LAN UDP server disabled; ADB USB port " +
+                          std::to_string(usb_config_.port) + ").");
+        } else if (usb_config_.transport_mode == "udp") {
+            logger_->Info("[StreamingManager] Initialized in UDP-Only mode on port " + std::to_string(config.port));
+        } else {
+            logger_->Info("[StreamingManager] Initialized with UDP port " + std::to_string(config.port) +
+                          " and USB Direct TCP port " + std::to_string(usb_config_.port));
+        }
     }
     return true;
 }
@@ -44,12 +68,43 @@ bool StreamingManager::Start(std::shared_ptr<audio::encoder::PacketQueue> packet
 
     state_.store(NetworkState::Starting);
 
-    if (!socket_->Initialize(static_cast<uint16_t>(config_.port), config_.bind_address)) {
-        state_.store(NetworkState::Error);
-        if (logger_) logger_->Error("[StreamingManager] Socket initialization failed.");
-        return false;
+    const bool useUdp = (usb_config_.transport_mode != "usb");
+    const bool useUsb = (usb_config_.transport_mode == "usb") ||
+                        (usb_config_.transport_mode == "both" && usb_config_.enabled);
+
+    if (useUdp) {
+        if (!socket_->Initialize(static_cast<uint16_t>(config_.port), config_.bind_address)) {
+            state_.store(NetworkState::Error);
+            if (logger_) logger_->Error("[StreamingManager] UDP socket initialization failed.");
+            return false;
+        }
+    } else if (socket_) {
+        socket_->Close();
     }
 
+    if (useUsb && tcp_usb_server_) {
+        // In USB-only mode, bind strictly to 127.0.0.1 for ADB USB reverse tunneling (not 0.0.0.0 LAN)
+        const std::string usbBind = (usb_config_.transport_mode == "usb") ? "127.0.0.1" : config_.bind_address;
+        if (!tcp_usb_server_->Initialize(static_cast<uint16_t>(usb_config_.port), server_name_, usbBind)) {
+            if (useUdp) {
+                if (logger_) {
+                    logger_->Warn("[StreamingManager] Failed to start USB Direct TCP listener on port " +
+                                  std::to_string(usb_config_.port) + "; continuing with UDP only.");
+                }
+            } else {
+                state_.store(NetworkState::Error);
+                if (logger_) {
+                    logger_->Error("[StreamingManager] Failed to start USB Direct listener on port " +
+                                   std::to_string(usb_config_.port));
+                }
+                return false;
+            }
+        } else if (usb_bridge_) {
+            usb_bridge_->SetStreamingActive(true);
+        }
+    }
+
+    active_packet_queue_ = packetQueue;
     running_.store(true);
     if (stats_) stats_->Reset();
 
@@ -59,7 +114,13 @@ bool StreamingManager::Start(std::shared_ptr<audio::encoder::PacketQueue> packet
         maintenance_thread_ = std::thread(&StreamingManager::MaintenanceThreadLoop, this);
 
         state_.store(NetworkState::Running);
-        if (logger_) logger_->Info("[StreamingManager] Streaming network manager started cleanly on port " + std::to_string(config_.port));
+        if (logger_) {
+            if (!useUdp) {
+                logger_->Info("[StreamingManager] USB Direct streaming started (no LAN/network server running).");
+            } else {
+                logger_->Info("[StreamingManager] Streaming manager started cleanly on port " + std::to_string(config_.port));
+            }
+        }
         return true;
     } catch (const std::exception& ex) {
         running_.store(false);
@@ -74,16 +135,20 @@ void StreamingManager::Stop() {
 
     state_.store(NetworkState::Stopping);
     running_.store(false);
+    if (active_packet_queue_) active_packet_queue_->Wake();
 
     if (sender_thread_.joinable()) sender_thread_.join();
     if (receiver_thread_.joinable()) receiver_thread_.join();
     if (maintenance_thread_.joinable()) maintenance_thread_.join();
 
     if (socket_) socket_->Close();
+    if (tcp_usb_server_) tcp_usb_server_->Close();
+    if (usb_bridge_) usb_bridge_->SetStreamingActive(false);
     if (client_manager_) client_manager_->Clear();
+    active_packet_queue_.reset();
 
     state_.store(NetworkState::Idle);
-    if (logger_) logger_->Info("[StreamingManager] Streaming network manager stopped cleanly.");
+    if (logger_) logger_->Info("[StreamingManager] Streaming manager stopped cleanly.");
 }
 
 void StreamingManager::Shutdown() {
@@ -111,10 +176,34 @@ uint16_t StreamingManager::GetPort() const {
     return socket_ ? socket_->GetBoundPort() : static_cast<uint16_t>(config_.port);
 }
 
+uint16_t StreamingManager::GetUsbPort() const {
+    return (tcp_usb_server_ && tcp_usb_server_->IsOpen())
+        ? tcp_usb_server_->GetBoundPort()
+        : static_cast<uint16_t>(usb_config_.port);
+}
+
+size_t StreamingManager::GetUsbClientCount() const {
+    return tcp_usb_server_ ? tcp_usb_server_->GetClientCount() : 0;
+}
+
+std::string StreamingManager::GetUsbStatusSummary() const {
+    if (!usb_config_.enabled) return "Disabled";
+    size_t usbClients = GetUsbClientCount();
+    std::string bridgeSummary = usb_bridge_ ? usb_bridge_->GetStatusSummary() : "Ready";
+    if (usbClients > 0) {
+        return bridgeSummary + " [" + std::to_string(usbClients) + " active]";
+    }
+    return bridgeSummary;
+}
+
 void StreamingManager::SenderThreadLoop(std::shared_ptr<audio::encoder::PacketQueue> packetQueue) {
     while (running_.load(std::memory_order_relaxed)) {
-        if (!packet_sender_->SendNextPacket(packetQueue)) {
-            std::this_thread::yield();
+        if (!packet_sender_->SendNextPacket(packetQueue, tcp_usb_server_.get())) {
+            if (packetQueue) {
+                packetQueue->WaitForData(std::chrono::milliseconds(5));
+            } else {
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
         }
     }
 }
@@ -125,10 +214,18 @@ void StreamingManager::ReceiverThreadLoop() {
     uint16_t senderPort = 0;
 
     while (running_.load(std::memory_order_relaxed)) {
-        int bytesRead = socket_->ReceiveFrom(senderIp, senderPort, buffer.data(), buffer.size());
-        if (bytesRead > 0) {
-            HandleIncomingPacket(senderIp, senderPort, buffer.data(), static_cast<size_t>(bytesRead));
-        } else {
+        bool hadUdp = false;
+        if (socket_ && socket_->IsOpen()) {
+            int bytesRead = socket_->ReceiveFrom(senderIp, senderPort, buffer.data(), buffer.size());
+            if (bytesRead > 0) {
+                hadUdp = true;
+                HandleIncomingPacket(senderIp, senderPort, buffer.data(), static_cast<size_t>(bytesRead));
+            }
+        }
+
+        bool hadTcp = (tcp_usb_server_ && tcp_usb_server_->IsOpen()) ? tcp_usb_server_->Poll() : false;
+
+        if (!hadUdp && !hadTcp) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
     }
@@ -139,18 +236,21 @@ void StreamingManager::MaintenanceThreadLoop() {
 
     while (running_.load(std::memory_order_relaxed)) {
         std::this_thread::sleep_for(std::chrono::seconds(1));
+        if (!running_.load(std::memory_order_relaxed)) break;
 
         auto now = std::chrono::steady_clock::now();
         std::chrono::duration<double> elapsed = now - lastTime;
         lastTime = now;
 
-        if (client_manager_) {
+        size_t udpClients = 0;
+        if (client_manager_ && socket_ && socket_->IsOpen()) {
             client_manager_->TimeoutInactiveClients(config_.heartbeat_timeout_ms);
-            size_t activeClients = client_manager_->GetActiveClientCount();
-            if (stats_) {
-                stats_->SetConnectedClients(activeClients);
-                stats_->UpdateRates(elapsed.count());
-            }
+            udpClients = client_manager_->GetActiveClientCount();
+        }
+        size_t usbClients = GetUsbClientCount();
+        if (stats_) {
+            stats_->SetConnectedClients(udpClients + usbClients);
+            stats_->UpdateRates(elapsed.count());
         }
     }
 }
@@ -173,8 +273,7 @@ void StreamingManager::HandleIncomingPacket(const std::string& senderIp, uint16_
             responseHdr.sequence     = 0;
             responseHdr.timestamp    = hdr.timestamp;
 
-            std::string serverName = "AudioStream Server";
-            std::vector<uint8_t> namePayload(serverName.begin(), serverName.end());
+            std::vector<uint8_t> namePayload(server_name_.begin(), server_name_.end());
             responseHdr.payload_size = static_cast<uint16_t>(namePayload.size());
 
             auto wireResp = protocol::PacketSerializer::Serialize(responseHdr, namePayload);
@@ -183,6 +282,15 @@ void StreamingManager::HandleIncomingPacket(const std::string& senderIp, uint16_
         }
 
         case protocol::PacketType::Hello: {
+            if (config_.max_clients > 0 &&
+                static_cast<int>(client_manager_->GetActiveClientCount()) >= config_.max_clients) {
+                if (logger_) {
+                    logger_->Warn("[StreamingManager] Rejected Hello from " + senderIp + ":" +
+                                  std::to_string(senderPort) + " (max_clients=" +
+                                  std::to_string(config_.max_clients) + " reached).");
+                }
+                break;
+            }
             std::string devName(payload.begin(), payload.end());
             uint32_t sessionId = hdr.session_id > 0 ? hdr.session_id : 1001;
             client_manager_->AddOrUpdateClient(senderIp, senderPort, sessionId, devName);
@@ -192,11 +300,11 @@ void StreamingManager::HandleIncomingPacket(const std::string& senderIp, uint16_
             responseHdr.magic        = protocol::STREAM_MAGIC;
             responseHdr.version      = protocol::STREAM_VERSION;
             responseHdr.type         = protocol::PacketType::ServerInfo;
+            responseHdr.session_id   = sessionId;
             responseHdr.sequence     = 0;
             responseHdr.timestamp    = hdr.timestamp;
 
-            std::string serverName = "AudioStream Server";
-            std::vector<uint8_t> namePayload(serverName.begin(), serverName.end());
+            std::vector<uint8_t> namePayload(server_name_.begin(), server_name_.end());
             responseHdr.payload_size = static_cast<uint16_t>(namePayload.size());
 
             auto wireResp = protocol::PacketSerializer::Serialize(responseHdr, namePayload);

@@ -19,6 +19,15 @@ struct AudioFormat {
     uint32_t     channel_mask      = 3; // KSAUDIO_SPEAKER_STEREO (or similar)
     SampleFormat sample_format     = SampleFormat::PcmFloat32;
 
+    AudioFormat() = default;
+    AudioFormat(uint32_t sr, uint16_t ch, uint16_t bps, SampleFormat sf)
+        : sample_rate(sr),
+          channels(ch),
+          bits_per_sample(bps),
+          block_align(static_cast<uint16_t>(ch * (bps / 8))),
+          channel_mask(ch == 1 ? 4u : 3u),
+          sample_format(sf) {}
+
     std::wstring GetFormatString() const {
         std::wstring fmt = L"";
         if (sample_format == SampleFormat::PcmFloat32) fmt = L"32-bit Float";

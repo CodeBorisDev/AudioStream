@@ -22,9 +22,24 @@
 #endif
 #endif
 
+#ifdef _WIN32
+namespace {
+struct TimePeriodGuard {
+    explicit TimePeriodGuard(UINT ms) : period_ms(ms) {
+        active = (timeBeginPeriod(period_ms) == TIMERR_NOERROR);
+    }
+    ~TimePeriodGuard() {
+        if (active) timeEndPeriod(period_ms);
+    }
+    UINT period_ms;
+    bool active = false;
+};
+} // namespace
+#endif
+
 int main() {
 #ifdef _WIN32
-    timeBeginPeriod(1); // Set Windows OS timer resolution to 1.0ms for sub-millisecond UDP packet pacing
+    TimePeriodGuard timerGuard(1); // Set Windows OS timer resolution to 1.0ms and restore on exit
 #endif
     try {
         // ── 1. Logger ─────────────────────────────────────────────────────────

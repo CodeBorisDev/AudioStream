@@ -2,6 +2,7 @@
 
 #include <memory>
 #include <string>
+#include <vector>
 #include <windows.h>
 
 namespace audiostream::logger { class Logger; }
@@ -41,18 +42,22 @@ private:
 
     // Form Controls
     HWND edit_server_name_{nullptr};
+    HWND combo_transport_mode_{nullptr};
     HWND edit_port_{nullptr};
+    HWND edit_usb_port_{nullptr};
     HWND combo_bitrate_{nullptr};
     HWND combo_device_{nullptr};
     HWND combo_buffer_size_{nullptr};
     HWND edit_max_clients_{nullptr};
     HWND chk_autostart_{nullptr};
+    HWND chk_minimize_to_tray_{nullptr};
     HWND chk_audio_debug_{nullptr};
     HWND combo_theme_{nullptr};
     HWND combo_log_level_{nullptr};
     HWND btn_save_{nullptr};
     HWND btn_cancel_{nullptr};
 
+    std::vector<std::wstring> device_ids_;
     bool saved_{false};
 };
 

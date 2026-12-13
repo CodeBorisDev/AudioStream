@@ -1,25 +1,28 @@
-# Network & Streaming Protocol
+# Network & USB Streaming Protocol
 
-This document defines the wire protocol for UDP streaming between AudioStream Server and the Android client.
+This document defines the wire protocol for UDP (LAN / USB Tethering) and TCP (USB Direct via ADB) streaming between **AudioStream Server** and receiver clients.
 
-## UDP Packet Format
+## Packet Format (23-Byte Big-Endian Header + Payload)
 
-Every streaming packet consists of a binary header followed by the encrypted payload.
-
-### Packet Header Layout (16 Bytes)
+Every packet consists of a 23-byte Big-Endian binary header followed by `payload_size` bytes of payload.
 
 | Offset (Bytes) | Field Name | Type | Description |
 | :--- | :--- | :--- | :--- |
-| `0 - 1` | `Magic Number` | `uint16_t` | Identification protocol bytes (e.g., `0x41, 0x53` for 'AS') |
-| `2` | `Version` | `uint8_t` | Protocol version (currently `0x01`) |
-| `3` | `Packet Type` | `uint8_t` | `0x01` = Handshake, `0x02` = Audio Data, `0x03` = Keep-Alive |
-| `4 - 7` | `Sequence Number` | `uint32_t` | Monotonically increasing ID to detect packet loss/reordering |
-| `8 - 11` | `Timestamp` | `uint32_t` | Sampling timestamp (48kHz sample clock) |
-| `12 - 13` | `Payload Length` | `uint16_t` | Size of the following encrypted audio payload |
-| `14 - 15` | `Flags` | `uint16_t` | Bitmask (e.g., bit 0: keyframe / encoder reset) |
+| `0 - 1` | `magic` | `uint16_t` | `0x4153` (`'A'`, `'S'`) |
+| `2` | `version` | `uint8_t` | Protocol version (`0x01`) |
+| `3` | `flags` | `uint8_t` | Bit 0: silent frame flag (`0x01`) |
+| `4` | `type` | `uint8_t` | `1`=DiscoverServer, `2`=ServerInfo, `3`=Hello, `4`=Heartbeat, `5`=Audio, `6`=Disconnect |
+| `5 - 8` | `session_id` | `uint32_t` | Client session identifier |
+| `9 - 12` | `sequence` | `uint32_t` | Monotonically increasing packet sequence number |
+| `13 - 20` | `timestamp` | `uint64_t` | Capture/frame timestamp |
+| `21 - 22` | `payload_size` | `uint16_t` | Length in bytes of the payload immediately following the header |
 
-## Encryption Structure
+## Transports
 
-- The payload is encrypted using a chosen algorithm (e.g., ChaCha20-Poly1305 or AES-GCM).
-- A unique nonce/IV is derived dynamically using the packet's `Sequence Number` and `Timestamp` to avoid nonce reuse.
-- The `Flags` and header can be authenticated as associated data (AAD).
+1. **UDP (LAN Wi-Fi / Ethernet / USB Tethering RNDIS)**:
+   - Default port: `5000` (UDP).
+   - Clients send `Hello` (payload = UTF-8 device name), receive `ServerInfo`, send periodic `Heartbeat` (< `heartbeat_timeout_ms`), and receive `Audio` packets containing Opus-compressed audio frames (48 kHz stereo default).
+2. **USB Direct (TCP over ADB Reverse)**:
+   - Default port: `5000` (TCP, `TCP_NODELAY` enabled).
+   - Server detects authorized USB Android devices and executes `adb reverse tcp:<port> tcp:<port>`.
+   - Phone client connects via TCP to `127.0.0.1:<port>`, sends `Hello` (same 23-byte header framing), and reads framed `[23-byte header][payload]` packets continuously over the USB cable.

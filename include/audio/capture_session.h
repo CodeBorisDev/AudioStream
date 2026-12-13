@@ -11,6 +11,7 @@
 #include <thread>
 #include <atomic>
 #include <string>
+#include <future>
 
 namespace audiostream::logger { class Logger; }
 
@@ -36,7 +37,7 @@ public:
     AudioFormat GetCaptureFormat() const;
 
 private:
-    void CaptureLoop(std::wstring deviceId, int bufferSizeMs);
+    void CaptureLoop(std::wstring deviceId, int bufferSizeMs, std::shared_ptr<std::promise<bool>> initPromise);
     bool InitializeWasapi(const std::wstring& deviceId, 
                           int bufferSizeMs,
                           Microsoft::WRL::ComPtr<IAudioClient>& client, 
